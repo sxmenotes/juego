@@ -14,8 +14,8 @@ export const WelcomeModal: React.FC = () => {
   if (!showWelcome) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-md animate-fade-in">
-      <div className="glass-panel-strong relative w-full max-w-lg overflow-hidden rounded-3xl border border-cyan-500/30 p-7 text-center shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-md animate-fade-in sm:p-4">
+      <div className="glass-panel-strong relative max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-cyan-500/30 p-5 text-center shadow-2xl custom-scroll sm:p-7">
         <div className="pointer-events-none absolute -top-24 left-1/2 h-48 w-72 -translate-x-1/2 rounded-full bg-cyan-500/20 blur-3xl" />
 
         <div className="relative mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400 to-emerald-500 text-slate-950 shadow-xl shadow-cyan-500/30">
@@ -119,7 +119,8 @@ export const WelcomeModal: React.FC = () => {
         </div>
 
         <div className="relative mt-4 text-[10px] text-slate-500">
-          Controles: Arrastrar mover · Rueda zoom · Espacio pausa · 1–9 construir · D&nbsp;demoler
+          <span className="sm:hidden">Táctil: Arrastrar mover · Pellizcar zoom · Tocar construir o comprar parcela</span>
+          <span className="hidden sm:inline">Controles: Arrastrar mover · Rueda zoom · Espacio pausa · 1–9 construir · D&nbsp;demoler</span>
         </div>
       </div>
     </div>

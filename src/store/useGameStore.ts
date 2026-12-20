@@ -3,6 +3,7 @@ import { soundEngine } from '../audio/soundEngine';
 import {
   BUILDINGS,
   getDemolishRefund,
+  getRepairCost,
   getUpgradeCost,
 } from '../data/buildings';
 import { TECH_MAP } from '../data/techTree';
@@ -16,6 +17,8 @@ import {
 } from '../engine/saveManager';
 import {
   canBuildOnTile,
+  canBuyParcel,
+  canStartResearch,
   computeGridMetrics,
   createInitialState,
   evaluateMissions,
@@ -29,18 +32,29 @@ import {
   FloatingText,
   GameSpeed,
   GameState,
+  GRID_SIZE,
   GridCoord,
   NotificationItem,
+  PARCEL_SIZE,
 } from '../types/game';
 
 export type ActiveTool = BuildingType | 'demolish' | null;
 export type DrawerTab = 'contracts' | 'tech' | 'finance' | null;
 
-const GAME_HOURS_PER_REAL_SECOND_AT_1X = 0.55; // ~44 real seconds per full 24h day at 1x
+const GAME_HOURS_PER_REAL_SECOND_AT_1X = 0.55;
 
 let notifSeq = 1;
 let floatSeq = 1;
 let lastAutoSaveMs = 0;
+
+function refreshStatsPreview(state: GameState): GameState {
+  const preview = simulateTick(state, 0.0001);
+  return {
+    ...state,
+    batteryCapacityMWh: preview.batteryCapacityMWh,
+    lastTickStats: preview.lastTickStats,
+  };
+}
 
 interface GameStore {
   game: GameState;
@@ -69,6 +83,9 @@ interface GameStore {
   buildOnTile: (x: number, y: number) => boolean;
   upgradeTile: (x: number, y: number) => boolean;
   demolishTile: (x: number, y: number) => boolean;
+  repairTile: (x: number, y: number) => boolean;
+  repairAllBuildings: () => boolean;
+  buyParcel: (px: number, py: number) => boolean;
   acceptContract: (id: string) => void;
   researchTech: (id: string) => void;
   claimMission: (id: string) => void;
@@ -119,7 +136,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         {
           id: `n-${notifSeq++}`,
           title: 'Partida en pausa (08:00)',
-          message: 'Coloca tu primer generador o pulsa Espacio. ¡La ciudad crecerá rápido!',
+          message: 'Coloca generadores, compra parcelas adyacentes y pulsa Espacio para iniciar.',
           tone: 'info',
           timestamp: Date.now(),
         },
@@ -177,8 +194,6 @@ export const useGameStore = create<GameStore>((set, get) => ({
   tick: (dtRealSeconds) => {
     const { game, showWelcome } = get();
     const now = Date.now();
-
-    // Clean expired floating texts
     const activeFloats = get().floatingTexts.filter((f) => now - f.createdAt < 1400);
 
     if (
@@ -202,7 +217,6 @@ export const useGameStore = create<GameStore>((set, get) => ({
       for (const p of nextGame.pendingNotifications) {
         const existingIdx = nextNotifications.findIndex((n) => n.title === p.title);
         if (existingIdx !== -1) {
-          // Deduplicate identical alerts (e.g., repeated blackout warnings) by refreshing in place
           const refreshed: NotificationItem = {
             ...nextNotifications[existingIdx],
             message: p.message,
@@ -228,10 +242,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
       }
     }
 
-    // Auto-expire notifications older than 7s
     nextNotifications = nextNotifications.filter((n) => now - n.timestamp < 7000);
 
-    // Auto-save every 15 real seconds
     if (now - lastAutoSaveMs > 15000) {
       lastAutoSaveMs = now;
       saveGameToStorage(nextGame);
@@ -267,6 +279,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
                     type: selectedTool,
                     level: 1 as const,
                     builtAtHour: game.totalHours,
+                    condition: 100,
                   },
                 }
               : tile
@@ -274,7 +287,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         : row
     );
 
-    const nextGame: GameState = {
+    let nextGame: GameState = {
       ...game,
       grid: newGrid,
       cash: game.cash - def.cost,
@@ -285,34 +298,18 @@ export const useGameStore = create<GameStore>((set, get) => ({
       missions: game.missions.map((m) => ({ ...m })),
     };
 
-    const m = computeGridMetrics(nextGame);
-    nextGame.batteryCapacityMWh = m.batteryCapacityMWh;
-    nextGame.lastTickStats = {
-      ...nextGame.lastTickStats,
-      generationMW: m.generationMW,
-      solarMW: m.solarMW,
-      windMW: m.windMW,
-      hydroMW: m.hydroMW,
-      geoMW: m.geoMW,
-      fusionMW: m.fusionMW,
-      upkeepPerHour: m.upkeepPerHour,
-      rpPerHour: m.rpPerHour,
-      netMW: m.generationMW - nextGame.lastTickStats.demandMW,
-      maxChargeMW: m.maxChargeMW,
-      maxDischargeMW: m.maxDischargeMW,
-    };
-
+    nextGame = refreshStatsPreview(nextGame);
     evaluateMissions(nextGame);
     saveGameToStorage(nextGame);
     soundEngine.playBuild();
 
     const badge =
       def.baseOutputMW > 0
-        ? `-${def.cost} · +${def.baseOutputMW}MW`
+        ? `-$${def.cost} · +${def.baseOutputMW}MW`
         : def.baseStorageMWh > 0
-        ? `-${def.cost} · +${def.baseStorageMWh}MWh`
+        ? `-$${def.cost} · +${def.baseStorageMWh}MWh`
         : def.baseRPPerHour > 0
-        ? `-${def.cost} · +${def.baseRPPerHour} I+D/h`
+        ? `-$${def.cost} · +${def.baseRPPerHour} I+D/h`
         : `-$${def.cost}`;
 
     set({ game: nextGame });
@@ -337,33 +334,149 @@ export const useGameStore = create<GameStore>((set, get) => ({
       ry === y
         ? row.map((t, rx) =>
             rx === x && t.building
-              ? { ...t, building: { ...t.building, level: targetLevel } }
+              ? { ...t, building: { ...t.building, level: targetLevel, condition: 100 } }
               : t
           )
         : row
     );
 
-    const nextGame: GameState = {
+    const nextGame = refreshStatsPreview({
       ...game,
       grid: newGrid,
       cash: game.cash - cost,
-    };
-    const m = computeGridMetrics(nextGame);
-    nextGame.batteryCapacityMWh = m.batteryCapacityMWh;
-    nextGame.lastTickStats = {
-      ...nextGame.lastTickStats,
-      generationMW: m.generationMW,
-      upkeepPerHour: m.upkeepPerHour,
-      rpPerHour: m.rpPerHour,
-      netMW: m.generationMW - nextGame.lastTickStats.demandMW,
-      maxChargeMW: m.maxChargeMW,
-      maxDischargeMW: m.maxDischargeMW,
-    };
+    });
 
     saveGameToStorage(nextGame);
     soundEngine.playUpgrade();
     set({ game: nextGame });
     get().addFloatingText(x, y, `¡Nivel ${targetLevel}!`, '#34d399');
+    return true;
+  },
+
+  repairTile: (x, y) => {
+    const { game } = get();
+    const tile = game.grid[y]?.[x];
+    if (!tile?.building) return false;
+    const cond = tile.building.condition ?? 100;
+    if (cond >= 99) return false;
+
+    const discount = game.unlockedTechIds.includes('cyber_firewall') ? 0.65 : 1;
+    const cost = Math.max(15, Math.round(getRepairCost(tile.building.type, tile.building.level, cond) * discount));
+    if (game.cash < cost) {
+      soundEngine.playError();
+      get().pushNotification('Fondos insuficientes', `Necesitas $${cost} para reparar.`, 'warning');
+      return false;
+    }
+
+    const newGrid = game.grid.map((row, ry) =>
+      ry === y
+        ? row.map((t, rx) =>
+            rx === x && t.building
+              ? { ...t, building: { ...t.building, condition: 100 } }
+              : t
+          )
+        : row
+    );
+
+    const nextGame = refreshStatsPreview({
+      ...game,
+      grid: newGrid,
+      cash: game.cash - cost,
+    });
+    saveGameToStorage(nextGame);
+    soundEngine.playBuild();
+    set({ game: nextGame });
+    get().addFloatingText(x, y, `Reparado (-$${cost})`, '#34d399');
+    return true;
+  },
+
+  repairAllBuildings: () => {
+    const { game } = get();
+    const discount = game.unlockedTechIds.includes('cyber_firewall') ? 0.65 : 1;
+    let totalCost = 0;
+    let count = 0;
+
+    for (let y = 0; y < GRID_SIZE; y++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        const b = game.grid[y][x].building;
+        if (!b) continue;
+        const cond = b.condition ?? 100;
+        if (cond < 95) {
+          totalCost += Math.max(15, Math.round(getRepairCost(b.type, b.level, cond) * discount));
+          count++;
+        }
+      }
+    }
+
+    if (count === 0) return false;
+    if (game.cash < totalCost) {
+      soundEngine.playError();
+      get().pushNotification(
+        'Fondos insuficientes',
+        `Reparar ${count} plantas cuesta $${totalCost}.`,
+        'warning'
+      );
+      return false;
+    }
+
+    const newGrid = game.grid.map((row) =>
+      row.map((t) =>
+        t.building && (t.building.condition ?? 100) < 95
+          ? { ...t, building: { ...t.building, condition: 100 } }
+          : t
+      )
+    );
+
+    const nextGame = refreshStatsPreview({
+      ...game,
+      grid: newGrid,
+      cash: game.cash - totalCost,
+    });
+    saveGameToStorage(nextGame);
+    soundEngine.playUpgrade();
+    set({ game: nextGame });
+    get().pushNotification(
+      'Flota Reparada',
+      `${count} instalaciones restauradas al 100% (-$${totalCost}).`,
+      'success'
+    );
+    return true;
+  },
+
+  buyParcel: (px, py) => {
+    const { game } = get();
+    const check = canBuyParcel(game, px, py);
+    if (!check.ok) {
+      soundEngine.playError();
+      get().pushNotification('No se puede comprar parcela', check.reason ?? 'Acción inválida', 'warning');
+      return false;
+    }
+
+    const minX = px * PARCEL_SIZE;
+    const minY = py * PARCEL_SIZE;
+    const newGrid = game.grid.map((row, ry) =>
+      row.map((tile, rx) =>
+        rx >= minX && rx < minX + PARCEL_SIZE && ry >= minY && ry < minY + PARCEL_SIZE
+          ? { ...tile, owned: true }
+          : tile
+      )
+    );
+
+    const nextGame: GameState = {
+      ...game,
+      grid: newGrid,
+      cash: game.cash - check.cost,
+      parcelsBought: game.parcelsBought + 1,
+    };
+    saveGameToStorage(nextGame);
+    soundEngine.playUpgrade();
+    set({ game: nextGame });
+    get().addFloatingText(minX + 1, minY + 1, `Parcela +16 (-$${check.cost})`, '#22d3ee');
+    get().pushNotification(
+      'Territorio Expandido',
+      `Compraste un nuevo sector 4×4 por $${check.cost}.`,
+      'success'
+    );
     return true;
   },
 
@@ -379,7 +492,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         : row
     );
 
-    const nextGame: GameState = {
+    let nextGame: GameState = {
       ...game,
       grid: newGrid,
       cash: game.cash + refund,
@@ -387,15 +500,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const m = computeGridMetrics(nextGame);
     nextGame.batteryCapacityMWh = m.batteryCapacityMWh;
     nextGame.batteryChargeMWh = Math.min(nextGame.batteryChargeMWh, m.batteryCapacityMWh);
-    nextGame.lastTickStats = {
-      ...nextGame.lastTickStats,
-      generationMW: m.generationMW,
-      upkeepPerHour: m.upkeepPerHour,
-      rpPerHour: m.rpPerHour,
-      netMW: m.generationMW - nextGame.lastTickStats.demandMW,
-      maxChargeMW: m.maxChargeMW,
-      maxDischargeMW: m.maxDischargeMW,
-    };
+    nextGame = refreshStatsPreview(nextGame);
 
     saveGameToStorage(nextGame);
     soundEngine.playDemolish();
@@ -433,36 +538,32 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const { game } = get();
     const node = TECH_MAP[id];
     if (!node) return;
-    if (game.unlockedTechIds.includes(id)) return;
-    if (node.requires && !game.unlockedTechIds.includes(node.requires)) {
+
+    // Clicking the currently active project pauses/unassigns it? Keep it focused or let user switch cleanly
+    if (game.activeResearchId === id) return;
+
+    const check = canStartResearch(game, id);
+    if (!check.ok) {
       soundEngine.playError();
-      return;
-    }
-    if (game.researchPoints < node.costRP || game.cash < node.costCash) {
-      soundEngine.playError();
-      get().pushNotification(
-        'Recursos insuficientes',
-        `Requiere ${node.costRP} I+D y $${node.costCash}.`,
-        'warning'
-      );
+      get().pushNotification('No se puede investigar', check.reason ?? 'Requisitos pendientes', 'warning');
       return;
     }
 
     const nextGame: GameState = {
       ...game,
-      researchPoints: game.researchPoints - node.costRP,
-      cash: game.cash - node.costCash,
-      unlockedTechIds: [...game.unlockedTechIds, id],
-      missions: game.missions.map((m) => ({ ...m })),
+      cash: check.needsCash ? game.cash - node.costCash : game.cash,
+      researchPaid: check.needsCash ? [...game.researchPaid, id] : game.researchPaid,
+      activeResearchId: id,
     };
 
-    const m = computeGridMetrics(nextGame);
-    nextGame.batteryCapacityMWh = m.batteryCapacityMWh;
-    evaluateMissions(nextGame);
     saveGameToStorage(nextGame);
     soundEngine.playTechUnlock();
     set({ game: nextGame });
-    get().pushNotification(`I+D Desbloqueada: ${node.name}`, node.effectLabel, 'success');
+    get().pushNotification(
+      `Investigando: ${node.name}`,
+      `Requiere ${node.costRP} I+D. Construye Centros de I+D para acelerar.`,
+      'info'
+    );
   },
 
   claimMission: (id) => {
@@ -488,20 +589,20 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   takeLoan: () => {
     const { game } = get();
-    if (game.loanDebt >= 5000) {
+    if (game.loanDebt >= 6000) {
       soundEngine.playError();
-      get().pushNotification('Límite alcanzado', 'La deuda máxima de emergencia es $5,000.', 'warning');
+      get().pushNotification('Límite alcanzado', 'La deuda máxima de emergencia es $6,000.', 'warning');
       return;
     }
-    const nextGame: GameState = {
+    const nextGame = refreshStatsPreview({
       ...game,
       cash: game.cash + 2500,
       loanDebt: game.loanDebt + 2500,
-    };
+    });
     soundEngine.playCash();
     saveGameToStorage(nextGame);
     set({ game: nextGame });
-    get().pushNotification('Bono emitido', 'Recibiste +$2,500. Se amortiza automáticamente.', 'info');
+    get().pushNotification('Crédito emitido', '+$2,500 recibidos (interés 0.45%/h + -$22/h).', 'info');
   },
 
   repayLoan: () => {
@@ -512,11 +613,11 @@ export const useGameStore = create<GameStore>((set, get) => ({
       soundEngine.playError();
       return;
     }
-    const nextGame: GameState = {
+    const nextGame = refreshStatsPreview({
       ...game,
       cash: game.cash - amount,
       loanDebt: game.loanDebt - amount,
-    };
+    });
     soundEngine.playCash();
     saveGameToStorage(nextGame);
     set({ game: nextGame });
@@ -524,25 +625,37 @@ export const useGameStore = create<GameStore>((set, get) => ({
   },
 
   setBatteryMode: (mode) => {
+    const { game } = get();
+    if (mode === 'arbitrage' && !game.unlockedTechIds.includes('spot_arbitrage')) {
+      soundEngine.playError();
+      get().pushNotification(
+        'Modo Arbitraje bloqueado',
+        'Investiga "Algoritmos de Arbitraje" en el panel I+D.',
+        'warning'
+      );
+      return;
+    }
     soundEngine.playHover();
     set((s) => {
-      const next = { ...s.game, batteryMode: mode };
+      const next = refreshStatsPreview({ ...s.game, batteryMode: mode });
       saveGameToStorage(next);
       return { game: next };
     });
-    get().pushNotification(
-      mode === 'arbitrage' ? 'Baterías: Modo Arbitraje' : 'Baterías: Equilibrio Auto',
-      mode === 'arbitrage'
-        ? 'Carga en horas baratas y vende en hora punta.'
-        : 'Prioriza cubrir cualquier déficit de la red.',
-      'info'
-    );
+    const labels: Record<BatteryMode, [string, string]> = {
+      auto: ['Baterías: Equilibrio', 'Cargan sobrantes y cubren cualquier déficit al instante.'],
+      reserve: ['Baterías: Reserva de Crisis', 'Guardan la carga; solo descargan si hay crisis o red < 62%.'],
+      arbitrage: ['Baterías: Arbitraje Spot', 'Compran barato (≤$9) y venden en hora punta (≥$15.5).'],
+    };
+    get().pushNotification(labels[mode][0], labels[mode][1], 'info');
   },
 
   toggleAutoImport: () => {
     soundEngine.playHover();
     set((s) => {
-      const next = { ...s.game, autoImportEnabled: !s.game.autoImportEnabled };
+      const next = refreshStatsPreview({
+        ...s.game,
+        autoImportEnabled: !s.game.autoImportEnabled,
+      });
       saveGameToStorage(next);
       return { game: next };
     });
@@ -588,19 +701,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const nextEnabled = !game.rationingEnabled;
     soundEngine.playWarning();
     set((s) => {
-      const baseNext = { ...s.game, rationingEnabled: nextEnabled };
-      const preview = simulateTick(baseNext, 0.0001);
-      const next: GameState = {
-        ...baseNext,
-        lastTickStats: preview.lastTickStats,
-      };
+      const next = refreshStatsPreview({ ...s.game, rationingEnabled: nextEnabled });
       saveGameToStorage(next);
       return { game: next };
     });
     get().pushNotification(
       nextEnabled ? '¡Racionamiento Activado!' : 'Racionamiento Levantado',
       nextEnabled
-        ? '-30% demanda, pero -4.5% Confianza/h y -45% ingresos.'
+        ? '-30% demanda, pero reduce Confianza e ingresos.'
         : 'La ciudad vuelve al consumo normal.',
       nextEnabled ? 'warning' : 'success'
     );
@@ -614,22 +722,17 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
     soundEngine.playUpgrade();
     set((s) => {
-      const baseNext = {
+      const next = refreshStatsPreview({
         ...s.game,
         overdriveHoursLeft: 6,
         overdriveCooldownHours: 14,
-      };
-      const preview = simulateTick(baseNext, 0.0001);
-      const next: GameState = {
-        ...baseNext,
-        lastTickStats: preview.lastTickStats,
-      };
+      });
       saveGameToStorage(next);
       return { game: next };
     });
     get().pushNotification(
       '¡Overdrive Activado (6h)!',
-      '+35% generación total. Mantenimiento al doble (2x).',
+      '+35% generación total. Mantenimiento ×2 y mayor desgaste.',
       'warning'
     );
   },
@@ -638,20 +741,18 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const { game } = get();
     const crisis = game.activeCrisis;
     if (!crisis?.repairCost) return;
-    if (game.cash < crisis.repairCost) {
+    const discount = game.unlockedTechIds.includes('cyber_firewall') ? 0.65 : 1;
+    const cost = Math.round(crisis.repairCost * discount);
+    if (game.cash < cost) {
       soundEngine.playError();
-      get().pushNotification(
-        'Fondos insuficientes',
-        `Necesitas $${crisis.repairCost} para reparar la avería.`,
-        'warning'
-      );
+      get().pushNotification('Fondos insuficientes', `Necesitas $${cost} para mitigar la crisis.`, 'warning');
       return;
     }
     soundEngine.playTechUnlock();
     set((s) => {
-      const next: GameState = {
+      const next = refreshStatsPreview({
         ...s.game,
-        cash: s.game.cash - (crisis.repairCost ?? 0),
+        cash: s.game.cash - cost,
         activeCrisis: null,
         crisisCooldownHours: 18,
         trust: Math.min(100, s.game.trust + 6),
@@ -659,15 +760,11 @@ export const useGameStore = create<GameStore>((set, get) => ({
           ...s.game.stats,
           crisesSurvived: s.game.stats.crisesSurvived + 1,
         },
-      };
+      });
       saveGameToStorage(next);
       return { game: next };
     });
-    get().pushNotification(
-      'Avería Reparada',
-      'Generación restaurada al 100% (+6% Confianza).',
-      'success'
-    );
+    get().pushNotification('Crisis Mitigada', 'Operación restaurada al 100% (+6% Confianza).', 'success');
   },
 
   dismissVictory: () => {
@@ -693,7 +790,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const parsed = parseSavedState(rawJson);
     if (!parsed) {
       soundEngine.playError();
-      get().pushNotification('Archivo inválido', 'No se pudo cargar la partida JSON.', 'danger');
+      get().pushNotification('Archivo inválido', 'Solo se admiten partidas compatibles (v4).', 'danger');
       return false;
     }
     saveGameToStorage(parsed);
@@ -705,7 +802,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   resetGame: () => {
     clearSavedGame();
-    const fresh = createInitialState();
+    const fresh = createInitialState(get().game.difficulty);
     saveGameToStorage(fresh);
     soundEngine.playDemolish();
     set({
@@ -719,7 +816,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         {
           id: `n-${notifSeq++}`,
           title: 'Nueva partida iniciada',
-          message: 'El mapa se ha reiniciado con $2,200.',
+          message: 'Mapa 16×16 listo en pausa (08:00).',
           tone: 'info',
           timestamp: Date.now(),
         },

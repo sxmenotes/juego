@@ -15,7 +15,12 @@ export type WeatherType = 'clear' | 'windy' | 'cloudy' | 'heatwave' | 'storm';
 
 export type GameSpeed = 0 | 1 | 2 | 4;
 
-export type BatteryMode = 'auto' | 'arbitrage';
+/**
+ * auto      → Equilibrio: carga con excedentes y descarga ante cualquier déficit.
+ * reserve   → Reserva de crisis: carga y NO descarga salvo emergencia (red < 60%).
+ * arbitrage → Arbitraje (requiere I+D): compra barato al mercado y vende en hora punta.
+ */
+export type BatteryMode = 'auto' | 'reserve' | 'arbitrage';
 
 export type Difficulty = 'normal' | 'challenge' | 'extreme';
 
@@ -24,28 +29,51 @@ export type CrisisKind =
   | 'geomagnetic_storm'
   | 'grid_cascade'
   | 'supply_embargo'
-  | 'regional_rescue';
+  | 'regional_rescue'
+  | 'wildfire'
+  | 'flood'
+  | 'earthquake'
+  | 'cyberattack'
+  | 'drought'
+  | 'cold_snap'
+  | 'population_boom';
+
+export interface CrisisArea {
+  x: number;
+  y: number;
+  r: number;
+}
 
 export interface ActiveCrisis {
   id: string;
   kind: CrisisKind;
   title: string;
   description: string;
+  prepTip: string;
+  phase: 'warning' | 'active';
+  warningHoursLeft: number;
   hoursLeft: number;
   durationHours: number;
   demandMult?: number;
   solarMult?: number;
   windMult?: number;
+  hydroMult?: number;
   genMult?: number;
   upkeepMult?: number;
   importCapMW?: number;
+  batteryLock?: boolean;
   repairCost?: number;
+  damageRate?: number; // probability per hour, per exposed building, at full intensity
+  damageTypes?: BuildingType[];
+  damageTerrains?: TerrainType[];
+  area?: CrisisArea;
+  onsetDamageCount?: number; // earthquake: buildings hit instantly at onset
+  permanentDemandBoost?: number;
   survivalRewardCash?: number;
   survivalRewardTrust?: number;
   hadBlackoutDuringCrisis?: boolean;
+  buildingsDamaged?: number;
 }
-
-export type ContractKind = 'stability_load' | 'battery_reserve' | 'zero_carbon';
 
 export interface GridCoord {
   x: number;
@@ -57,6 +85,7 @@ export interface BuildingInstance {
   type: BuildingType;
   level: 1 | 2 | 3;
   builtAtHour: number;
+  condition?: number; // 0..100 (100 = nuevo). Afecta la producción.
 }
 
 export interface Tile {
@@ -64,6 +93,7 @@ export interface Tile {
   y: number;
   terrain: TerrainType;
   building: BuildingInstance | null;
+  owned: boolean;
 }
 
 export interface SynergyBonus {
@@ -78,6 +108,8 @@ export interface SynergyResult {
   bonuses: SynergyBonus[];
   linkedCoords: GridCoord[];
 }
+
+export type ContractKind = 'stability_load' | 'battery_reserve' | 'zero_carbon';
 
 export interface Contract {
   id: string;
@@ -101,16 +133,19 @@ export interface Contract {
   ticks: number;
 }
 
+export type TechBranch = 'generation' | 'storage' | 'grid' | 'resilience';
+
 export interface TechNode {
   id: string;
-  branch: 'generation' | 'storage' | 'grid';
-  tier: 1 | 2 | 3 | 4;
+  branch: TechBranch;
+  tier: 1 | 2 | 3 | 4 | 5;
   name: string;
   description: string;
   effectLabel: string;
   costRP: number;
   costCash: number;
-  requires?: string;
+  requires?: string[];
+  exclusiveWith?: string;
 }
 
 export interface Mission {
@@ -190,9 +225,15 @@ export interface TickStats {
   fusionMW: number;
   importedMW: number;
   exportedMW: number;
-  batteryDeltaMW: number; // positive = charging, negative = discharging
+  curtailedMW: number;
+  batteryDeltaMW: number; // + cargando, − descargando
+  batteryGridBuyMW: number; // MW comprados al mercado para cargar (arbitraje)
+  batteryStatus: string;
+  importStatus: string;
+  importCapMW: number;
+  importPrice: number;
   deliveredMW: number;
-  netMW: number; // generation - demand
+  netMW: number;
   revenuePerHour: number;
   exportRevPerHour: number;
   importCostPerHour: number;
@@ -200,10 +241,12 @@ export interface TickStats {
   upkeepPerHour: number;
   subsidyPerHour: number;
   loanRepayPerHour: number;
+  loanInterestPerHour: number;
   netCashflowPerHour: number;
   spotPrice: number;
   cleanRatio: number;
   rpPerHour: number;
+  researchRatePerHour: number;
   maxChargeMW: number;
   maxDischargeMW: number;
 }
@@ -220,6 +263,7 @@ export interface GameStats {
   peakDemandMW: number;
   crisesSurvived: number;
   cityTilesCount: number;
+  buildingsDamaged: number;
 }
 
 export interface GameState {
@@ -228,7 +272,11 @@ export interface GameState {
   grid: Tile[][];
   cash: number;
   loanDebt: number;
-  researchPoints: number;
+  researchPoints: number; // reserva de I+D (bonos de contratos, misiones, eventos y labs sin proyecto)
+  activeResearchId: string | null;
+  researchProgress: Record<string, number>;
+  researchPaid: string[];
+  parcelsBought: number;
   totalHours: number;
   day: number;
   hourOfDay: number;
@@ -240,8 +288,9 @@ export interface GameState {
   cityLevel: number;
   cityXP: number;
   cityXPToNext: number;
+  demandGrowthMult: number;
   stability: number;
-  trust: number; // 0..100 — hits 0 -> Game Over!
+  trust: number;
   rationingEnabled: boolean;
   overdriveHoursLeft: number;
   overdriveCooldownHours: number;
@@ -280,7 +329,7 @@ export interface BuildingDefinition {
   baseStorageMWh: number;
   maxFlowMW: number;
   baseRPPerHour: number;
-  cleanScore: number; // 0..1
+  cleanScore: number;
   allowedTerrains: TerrainType[];
   requiredTechId?: string;
   accentColor: string;
@@ -298,7 +347,9 @@ export interface WeatherMeta {
   color: string;
 }
 
-export const GRID_SIZE = 10;
+export const GRID_SIZE = 16;
+export const GRID_CENTER = (GRID_SIZE - 1) / 2;
+export const PARCEL_SIZE = 4;
 
 export const LEVEL_OUTPUT_MULT: Record<1 | 2 | 3, number> = {
   1: 1.0,

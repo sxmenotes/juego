@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Ban,
   BarChart3,
   BatteryCharging,
   CheckCircle2,
@@ -11,12 +12,23 @@ import {
   PlugZap,
   ShieldCheck,
   TrendingUp,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
-import { TECH_TREE } from '../data/techTree';
+import { getRepairCost } from '../data/buildings';
+import { TECH_MAP, TECH_TREE } from '../data/techTree';
+import { canStartResearch } from '../engine/simulation';
 import { useGameStore } from '../store/useGameStore';
-import { Contract, TechNode, TelemetryPoint, TickStats } from '../types/game';
+import {
+  BatteryMode,
+  Contract,
+  GRID_SIZE,
+  TechBranch,
+  TechNode,
+  TelemetryPoint,
+  TickStats,
+} from '../types/game';
 
 function formatMoney(amount: number, showPlus = false): string {
   const rounded = Math.round(amount);
@@ -30,14 +42,14 @@ const PowerChart: React.FC<{ data: TelemetryPoint[] }> = ({ data }) => {
 
   if (data.length < 2) {
     return (
-      <div className="flex h-36 items-center justify-center rounded-xl bg-slate-900/50 text-xs text-slate-500">
+      <div className="flex h-32 items-center justify-center rounded-xl bg-slate-900/50 text-xs text-slate-500">
         Recopilando telemetría horaria…
       </div>
     );
   }
 
   const w = 360;
-  const h = 132;
+  const h = 128;
   const padL = 32;
   const padR = 8;
   const padY = 10;
@@ -86,7 +98,7 @@ const PowerChart: React.FC<{ data: TelemetryPoint[] }> = ({ data }) => {
 
       <svg
         viewBox={`0 0 ${w} ${h}`}
-        className="h-32 w-full cursor-crosshair overflow-visible"
+        className="h-28 w-full cursor-crosshair overflow-visible"
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setHoverIdx(null)}
       >
@@ -153,8 +165,8 @@ const CashSparkline: React.FC<{ data: TelemetryPoint[]; currentCash: number }> =
   if (data.length < 2) return null;
 
   const w = 360;
-  const h = 72;
-  const padL = 42;
+  const h = 68;
+  const padL = 44;
   const padR = 8;
   const padY = 8;
   const vals = [...data.map((d) => d.cash), Math.round(currentCash)];
@@ -184,7 +196,7 @@ const CashSparkline: React.FC<{ data: TelemetryPoint[]; currentCash: number }> =
       </div>
       <svg
         viewBox={`0 0 ${w} ${h}`}
-        className="h-[72px] w-full cursor-crosshair"
+        className="h-[68px] w-full cursor-crosshair"
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setHoverIdx(null)}
       >
@@ -264,13 +276,60 @@ export const SideDrawer: React.FC = () => {
   const repayLoan = useGameStore((s) => s.repayLoan);
   const setBatteryMode = useGameStore((s) => s.setBatteryMode);
   const toggleAutoImport = useGameStore((s) => s.toggleAutoImport);
+  const repairAllBuildings = useGameStore((s) => s.repairAllBuildings);
 
   if (!activeDrawer) return null;
 
   const hasActiveContract = game.contracts.some((c) => c.status === 'active');
+  const hasArbitrageTech = game.unlockedTechIds.includes('spot_arbitrage');
+  const activeNode = game.activeResearchId ? TECH_MAP[game.activeResearchId] : null;
+  const activeProg = activeNode ? game.researchProgress[activeNode.id] ?? 0 : 0;
+
+  // Fleet repair calculation
+  const repairDiscount = game.unlockedTechIds.includes('cyber_firewall') ? 0.65 : 1;
+  let damagedCount = 0;
+  let totalRepairCost = 0;
+  for (let y = 0; y < GRID_SIZE; y++) {
+    for (let x = 0; x < GRID_SIZE; x++) {
+      const b = game.grid[y][x].building;
+      if (b && (b.condition ?? 100) < 95) {
+        damagedCount++;
+        totalRepairCost += Math.max(
+          15,
+          Math.round(getRepairCost(b.type, b.level, b.condition ?? 100) * repairDiscount)
+        );
+      }
+    }
+  }
+
+  const batteryModeOptions: { id: BatteryMode; title: string; desc: string; locked?: boolean }[] = [
+    {
+      id: 'auto',
+      title: 'Equilibrio',
+      desc: 'Carga sobrantes y cubre cualquier déficit.',
+    },
+    {
+      id: 'reserve',
+      title: 'Reserva',
+      desc: 'Guarda carga solo para crisis o red < 62%.',
+    },
+    {
+      id: 'arbitrage',
+      title: 'Arbitraje',
+      desc: 'Compra barato (≤$9) y vende en pico (≥$15.5).',
+      locked: !hasArbitrageTech,
+    },
+  ];
+
+  const branches: { id: TechBranch; label: string }[] = [
+    { id: 'generation', label: 'Generación Avanzada' },
+    { id: 'storage', label: 'Almacenamiento y Eólica' },
+    { id: 'grid', label: 'Red Inteligente y Mercado' },
+    { id: 'resilience', label: 'Resiliencia ante Desastres' },
+  ];
 
   return (
-    <aside className="pointer-events-auto fixed bottom-[132px] right-3 top-20 z-30 flex w-[410px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl glass-panel-strong animate-slide-in-right">
+    <aside className="pointer-events-auto fixed inset-x-2 bottom-[96px] top-[102px] z-30 flex flex-col overflow-hidden rounded-2xl glass-panel-strong animate-slide-in-right sm:inset-x-auto sm:bottom-[132px] sm:right-3 sm:top-20 sm:w-[430px] sm:max-w-[calc(100vw-24px)]">
       {/* Header Tabs */}
       <div className="flex items-center justify-between border-b border-slate-700/60 px-3 py-2.5">
         <div className="flex items-center gap-1">
@@ -445,45 +504,72 @@ export const SideDrawer: React.FC = () => {
 
         {activeDrawer === 'tech' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between rounded-xl bg-violet-500/10 px-3 py-2 ring-1 ring-violet-400/25">
-              <div className="text-xs font-semibold text-violet-200">
-                Puntos de I+D disponibles
-              </div>
-              <div className="font-mono-num text-sm font-bold text-violet-300">
-                {game.researchPoints.toFixed(1)} I+D
-                <span className="ml-1.5 text-[10px] text-violet-400/80">
-                  (+{game.lastTickStats.rpPerHour.toFixed(1)}/h)
+            {/* Active Research Status Banner */}
+            <div className="rounded-xl bg-violet-500/12 p-3 ring-1 ring-violet-400/30">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-violet-200">
+                  {activeNode ? `Investigando: ${activeNode.name}` : 'Sin proyecto activo'}
+                </span>
+                <span className="font-mono-num text-[11px] text-violet-300">
+                  +{(game.lastTickStats.rpPerHour + 0.35).toFixed(1)} I+D/h
                 </span>
               </div>
+              {activeNode ? (
+                <>
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-900">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-all"
+                      style={{ width: `${Math.min(100, (activeProg / activeNode.costRP) * 100)}%` }}
+                    />
+                  </div>
+                  <div className="font-mono-num mt-1 flex justify-between text-[10px] text-slate-300">
+                    <span>
+                      {activeProg.toFixed(1)} / {activeNode.costRP} I+D
+                    </span>
+                    <span>Reserva bonus: {game.researchPoints.toFixed(0)} I+D</span>
+                  </div>
+                </>
+              ) : (
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Financia una tecnología para investigarla con el tiempo. Construye Centros de I+D para acelerar. (Reserva: {Math.floor(game.researchPoints)} I+D)
+                </p>
+              )}
             </div>
 
-            {(['generation', 'storage', 'grid'] as const).map((branch) => {
-              const branchLabel =
-                branch === 'generation'
-                  ? 'Generación Avanzada'
-                  : branch === 'storage'
-                  ? 'Almacenamiento, Clima y Eólica'
-                  : 'Red Inteligente y Mercado';
-              const nodes = TECH_TREE.filter((n) => n.branch === branch);
+            {branches.map((branch) => {
+              const nodes = TECH_TREE.filter((n) => n.branch === branch.id);
               return (
-                <div key={branch} className="space-y-2">
+                <div key={branch.id} className="space-y-2">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    {branchLabel}
+                    {branch.label}
                   </div>
                   {nodes.map((node: TechNode) => {
                     const unlocked = game.unlockedTechIds.includes(node.id);
-                    const reqMet = !node.requires || game.unlockedTechIds.includes(node.requires);
-                    const affordable =
-                      game.researchPoints >= node.costRP && game.cash >= node.costCash;
+                    const isActive = game.activeResearchId === node.id;
+                    const alreadyPaid = game.researchPaid.includes(node.id);
+                    const prog = game.researchProgress[node.id] ?? 0;
+                    const progPct = Math.min(100, Math.round((prog / node.costRP) * 100));
+                    const excluded = Boolean(
+                      node.exclusiveWith &&
+                        (game.unlockedTechIds.includes(node.exclusiveWith) ||
+                          game.researchPaid.includes(node.exclusiveWith) ||
+                          game.activeResearchId === node.exclusiveWith)
+                    );
+                    const check = canStartResearch(game, node.id);
+
                     return (
                       <div
                         key={node.id}
                         className={`rounded-xl border p-3 transition ${
                           unlocked
                             ? 'border-emerald-500/40 bg-emerald-500/10'
-                            : reqMet
+                            : isActive
+                            ? 'border-violet-400 bg-violet-500/15 ring-1 ring-violet-400/50'
+                            : excluded
+                            ? 'border-rose-900/50 bg-slate-950/60 opacity-45'
+                            : check.ok || alreadyPaid
                             ? 'border-slate-700/70 bg-slate-900/60'
-                            : 'border-slate-800/60 bg-slate-950/50 opacity-55'
+                            : 'border-slate-800/60 bg-slate-950/50 opacity-60'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -491,31 +577,62 @@ export const SideDrawer: React.FC = () => {
                             <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
                               {unlocked ? (
                                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                              ) : !reqMet ? (
+                              ) : excluded ? (
+                                <Ban className="h-3.5 w-3.5 text-rose-400" />
+                              ) : !check.ok && !isActive && !alreadyPaid ? (
                                 <Lock className="h-3.5 w-3.5 text-slate-500" />
                               ) : null}
                               {node.name}
                             </div>
                             <p className="mt-0.5 text-[11px] text-slate-400">{node.description}</p>
+                            {node.requires && node.requires.length > 0 && !unlocked && (
+                              <div className="mt-1 text-[10px] text-slate-500">
+                                Req.: {node.requires.map((r) => TECH_MAP[r]?.name ?? r).join(' + ')}
+                              </div>
+                            )}
                           </div>
                           <span className="shrink-0 rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-300">
                             {node.effectLabel}
                           </span>
                         </div>
 
+                        {prog > 0 && !unlocked && (
+                          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              className="h-full rounded-full bg-violet-400"
+                              style={{ width: `${progPct}%` }}
+                            />
+                          </div>
+                        )}
+
                         {!unlocked && (
                           <div className="mt-2.5 flex items-center justify-between border-t border-slate-700/50 pt-2">
                             <span className="font-mono-num text-[11px] text-slate-300">
-                              {node.costRP} I+D · ${node.costCash}
+                              {alreadyPaid ? (
+                                <span className="text-emerald-300">Pagada</span>
+                              ) : (
+                                `$${node.costCash}`
+                              )}{' '}
+                              · {Math.round(prog)}/{node.costRP} I+D
                             </span>
-                            <button
-                              type="button"
-                              disabled={!reqMet || !affordable}
-                              onClick={() => researchTech(node.id)}
-                              className="rounded-lg bg-violet-500 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-violet-400 disabled:cursor-not-allowed disabled:opacity-35"
-                            >
-                              Investigar
-                            </button>
+                            {isActive ? (
+                              <span className="text-[11px] font-bold text-violet-300 animate-pulse-soft">
+                                En curso ({progPct}%)
+                              </span>
+                            ) : excluded ? (
+                              <span className="text-[10px] font-semibold text-rose-400">
+                                Doctrina bloqueada
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={!check.ok}
+                                onClick={() => researchTech(node.id)}
+                                className="rounded-lg bg-violet-500 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-violet-400 disabled:cursor-not-allowed disabled:opacity-35"
+                              >
+                                {alreadyPaid ? 'Reanudar' : 'Iniciar'}
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -529,46 +646,99 @@ export const SideDrawer: React.FC = () => {
 
         {activeDrawer === 'finance' && (
           <div className="space-y-3">
-            {/* Operational Dispatch Controls */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setBatteryMode(game.batteryMode === 'auto' ? 'arbitrage' : 'auto')
-                }
-                className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition ${
-                  game.batteryMode === 'arbitrage'
-                    ? 'border-amber-400/50 bg-amber-500/15'
-                    : 'border-slate-700/60 bg-slate-900/60 hover:bg-slate-800/70'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-300">
-                  <BatteryCharging className="h-3.5 w-3.5 text-emerald-400" />
-                  Baterías
+            {/* Crystal-Clear Battery Dispatch Card */}
+            <div className="rounded-xl border border-slate-700/60 bg-slate-900/65 p-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  <BatteryCharging className="h-4 w-4" />
+                  Despacho de Baterías
                 </div>
-                <div className="mt-0.5 text-xs font-bold text-slate-100">
-                  {game.batteryMode === 'arbitrage' ? 'Arbitraje Spot' : 'Equilibrio Auto'}
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleAutoImport}
-                className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition ${
-                  game.autoImportEnabled
-                    ? 'border-cyan-400/50 bg-cyan-500/15'
-                    : 'border-slate-700/60 bg-slate-900/60 hover:bg-slate-800/70'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-300">
-                  <PlugZap className="h-3.5 w-3.5 text-cyan-400" />
-                  Interconexión
-                </div>
-                <div className="mt-0.5 text-xs font-bold text-slate-100">
-                  {game.autoImportEnabled ? 'Activa ($34/MWh)' : 'Desactivada'}
-                </div>
-              </button>
+                <span className="font-mono-num text-[10px] text-slate-400">
+                  {Math.round(game.batteryChargeMWh)}/{Math.round(game.batteryCapacityMWh)} MWh
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-1.5">
+                {batteryModeOptions.map((opt) => {
+                  const active = game.batteryMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setBatteryMode(opt.id)}
+                      className={`rounded-lg border p-2 text-left transition ${
+                        active
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-50'
+                          : opt.locked
+                          ? 'border-slate-800 bg-slate-950/60 text-slate-500 opacity-65'
+                          : 'border-slate-700/60 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-bold">
+                        <span>{opt.title}</span>
+                        {opt.locked && <Lock className="h-3 w-3 text-violet-400" />}
+                      </div>
+                      <div className="mt-0.5 text-[9px] leading-tight text-slate-400">
+                        {opt.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-2 rounded-lg bg-slate-950/60 px-2.5 py-1.5 text-[11px] text-cyan-200">
+                <span className="font-semibold text-slate-400">Ahora: </span>
+                {game.lastTickStats.batteryStatus}
+              </div>
             </div>
+
+            {/* Crystal-Clear External Interconnect Card */}
+            <div className="rounded-xl border border-slate-700/60 bg-slate-900/65 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                  <PlugZap className="h-4 w-4" />
+                  Respaldo Externo (Interconexión)
+                </div>
+                <button
+                  type="button"
+                  onClick={toggleAutoImport}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                    game.autoImportEnabled
+                      ? 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
+                      : 'bg-slate-800 text-slate-400 ring-1 ring-slate-600 hover:text-slate-200'
+                  }`}
+                >
+                  {game.autoImportEnabled ? 'ACTIVADO' : 'DESACTIVADO'}
+                </button>
+              </div>
+              <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
+                Si te faltan MW y las baterías se agotan, compra energía de emergencia a otra región a <span className="font-mono-num text-amber-300">${game.lastTickStats.importPrice}/MWh</span> (máx {game.lastTickStats.importCapMW} MW) para evitar apagones.
+              </p>
+              <div className="mt-2 rounded-lg bg-slate-950/60 px-2.5 py-1.5 text-[11px] text-cyan-200">
+                <span className="font-semibold text-slate-400">Ahora: </span>
+                {game.lastTickStats.importStatus}
+              </div>
+            </div>
+
+            {/* Fleet Repair Banner (if any plants are damaged/worn) */}
+            {damagedCount > 0 && (
+              <div className="flex items-center justify-between rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2.5">
+                <div className="text-xs">
+                  <div className="font-bold text-amber-200">
+                    {damagedCount} planta{damagedCount > 1 ? 's' : ''} con desgaste/daño
+                  </div>
+                  <div className="text-[10px] text-amber-200/75">
+                    El desgaste por debajo del 85% reduce su producción.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={game.cash < totalRepairCost}
+                  onClick={repairAllBuildings}
+                  className="flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-40"
+                >
+                  <Wrench className="h-3.5 w-3.5" /> ${totalRepairCost}
+                </button>
+              </div>
+            )}
 
             <EnergyMixBar stats={game.lastTickStats} />
             <PowerChart data={game.telemetry} />
@@ -604,7 +774,7 @@ export const SideDrawer: React.FC = () => {
                 </div>
                 {game.lastTickStats.importCostPerHour > 0.5 && (
                   <div className="flex justify-between">
-                    <span className="text-slate-400">Importación emergencia</span>
+                    <span className="text-slate-400">Importación / compra red</span>
                     <span className="text-rose-400">-{formatMoney(game.lastTickStats.importCostPerHour)}</span>
                   </div>
                 )}
@@ -616,8 +786,10 @@ export const SideDrawer: React.FC = () => {
                 )}
                 {game.loanDebt > 0 && (
                   <div className="flex justify-between">
-                    <span className="text-slate-400">Amortización de crédito</span>
-                    <span className="text-amber-400">-{formatMoney(game.lastTickStats.loanRepayPerHour)}</span>
+                    <span className="text-slate-400">Deuda (capital + interés)</span>
+                    <span className="text-amber-400">
+                      -{formatMoney(game.lastTickStats.loanRepayPerHour + game.lastTickStats.loanInterestPerHour)}
+                    </span>
                   </div>
                 )}
                 <div className="flex justify-between border-t border-slate-700/60 pt-1.5 font-bold">
@@ -632,22 +804,22 @@ export const SideDrawer: React.FC = () => {
             {/* Credit Line */}
             <div className="rounded-xl bg-slate-900/60 p-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-200">Línea de Crédito Verde</span>
+                <span className="font-semibold text-slate-200">Línea de Crédito</span>
                 <span className="font-mono-num text-amber-300">
                   Deuda: {formatMoney(game.loanDebt)}
                 </span>
               </div>
               <p className="mt-1 text-[10px] leading-snug text-slate-400">
-                Sin interés inicial · Amortización automática -$18/h · Límite máximo $5,000.
+                Interés 0.45%/h + amortización -$22/h · Límite $6,000.
               </p>
               <div className="mt-2.5 flex gap-2">
                 <button
                   type="button"
                   onClick={takeLoan}
-                  disabled={game.loanDebt >= 5000}
+                  disabled={game.loanDebt >= 6000}
                   className="flex-1 rounded-lg bg-amber-500/20 py-1.5 text-xs font-bold text-amber-300 ring-1 ring-amber-400/30 transition hover:bg-amber-500/30 disabled:opacity-40"
                 >
-                  Emitir +$2,500
+                  Pedir +$2,500
                 </button>
                 {game.loanDebt > 0 && (
                   <button
@@ -671,9 +843,9 @@ export const SideDrawer: React.FC = () => {
                 </div>
               </div>
               <div className="rounded-xl bg-slate-900/50 p-2">
-                <div className="text-[10px] uppercase text-slate-400">Decisiones</div>
-                <div className="font-mono-num text-sm font-bold text-violet-300">
-                  {game.stats.eventsResolved}
+                <div className="text-[10px] uppercase text-slate-400">Crisis sup.</div>
+                <div className="font-mono-num text-sm font-bold text-emerald-300">
+                  {game.stats.crisesSurvived}
                 </div>
               </div>
               <div className="rounded-xl bg-slate-900/50 p-2">

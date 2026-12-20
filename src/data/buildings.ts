@@ -14,11 +14,11 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
     type: 'solar',
     name: 'Parque Solar',
     shortName: 'Solar',
-    description: 'Generación limpia de pico diurno. Ideal para cargar baterías y cubrir el mediodía.',
-    synergyTip: '+20% Subestación · +10% Solar vecino (Río con I+D Flotante)',
-    cost: 400,
-    upkeepPerHour: 4,
-    baseOutputMW: 18,
+    description: 'Generación limpia de pico diurno. Económica, pero cae a 0 MW de noche.',
+    synergyTip: '+20% Subestación · +10% Solar vecino (Río con Solar Flotante)',
+    cost: 480,
+    upkeepPerHour: 7,
+    baseOutputMW: 16,
     baseStorageMWh: 0,
     maxFlowMW: 0,
     baseRPPerHour: 0,
@@ -32,11 +32,11 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
     type: 'wind',
     name: 'Aerogenerador',
     shortName: 'Eólica',
-    description: 'Energía limpia constante día y noche. Rinde mucho más en terreno elevado.',
+    description: 'Energía limpia 24/7 con rendimiento variable. Brilla en Colinas Altas.',
     synergyTip: '+35% en Colina Alta · +20% Subestación',
-    cost: 650,
-    upkeepPerHour: 7,
-    baseOutputMW: 16,
+    cost: 780,
+    upkeepPerHour: 11,
+    baseOutputMW: 15,
     baseStorageMWh: 0,
     maxFlowMW: 0,
     baseRPPerHour: 0,
@@ -50,13 +50,13 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
     type: 'battery',
     name: 'Banco de Baterías',
     shortName: 'Batería',
-    description: 'Almacena excedentes diurnos y los vende o descarga en la noche. Soporta modo Arbitraje.',
+    description: 'Almacena excedentes para cubrir la noche, reservar ante crisis o hacer arbitraje.',
     synergyTip: '+20% capacidad junto a Subestación',
-    cost: 550,
-    upkeepPerHour: 5,
+    cost: 680,
+    upkeepPerHour: 8,
     baseOutputMW: 0,
-    baseStorageMWh: 60,
-    maxFlowMW: 25,
+    baseStorageMWh: 55,
+    maxFlowMW: 22,
     baseRPPerHour: 0,
     cleanScore: 1,
     allowedTerrains: ['plains', 'highland'],
@@ -68,10 +68,10 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
     type: 'gas',
     name: 'Turbina de Gas',
     shortName: 'Gas',
-    description: 'Respaldo barato 24/7 para emergencias, pero genera impuesto al carbono y reduce el Bono Limpio.',
+    description: 'Respaldo inmediato 24/7, pero su combustible es caro y cobra impuesto al carbono.',
     synergyTip: '+15% junto a Zona Industrial · +20% Subestación',
-    cost: 320,
-    upkeepPerHour: 14,
+    cost: 420,
+    upkeepPerHour: 24,
     baseOutputMW: 24,
     baseStorageMWh: 0,
     maxFlowMW: 0,
@@ -86,10 +86,10 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
     type: 'hydro',
     name: 'Hidroeléctrica',
     shortName: 'Hidro',
-    description: 'Potencia base muy estable independiente del clima. Solo puede construirse en Río.',
+    description: 'Potencia base muy estable sobre el Río. Sensible a sequías prolongadas.',
     synergyTip: 'Requiere Río · +20% junto a Subestación',
-    cost: 1100,
-    upkeepPerHour: 10,
+    cost: 1450,
+    upkeepPerHour: 16,
     baseOutputMW: 28,
     baseStorageMWh: 0,
     maxFlowMW: 0,
@@ -104,10 +104,10 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
     type: 'substation',
     name: 'Subestación',
     shortName: 'Subest.',
-    description: 'Amplifica en +20% la potencia o capacidad de todas las instalaciones ortogonales adyacentes.',
+    description: 'Amplifica en +20% la potencia o capacidad de los 4 vecinos ortogonales.',
     synergyTip: 'Potencia a 4 vecinos (N/S/E/O)',
-    cost: 750,
-    upkeepPerHour: 6,
+    cost: 950,
+    upkeepPerHour: 10,
     baseOutputMW: 0,
     baseStorageMWh: 0,
     maxFlowMW: 0,
@@ -122,14 +122,14 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
     type: 'research_lab',
     name: 'Centro de I+D',
     shortName: 'I+D',
-    description: 'Genera puntos de investigación por hora para desbloquear tecnologías avanzadas.',
+    description: 'Acelera el proyecto de investigación activo (+3.5 I+D/h). Clave para avanzar en tecnología.',
     synergyTip: '+25% I+D junto al Centro Urbano',
-    cost: 1400,
-    upkeepPerHour: 16,
+    cost: 1650,
+    upkeepPerHour: 26,
     baseOutputMW: 0,
     baseStorageMWh: 0,
     maxFlowMW: 0,
-    baseRPPerHour: 4,
+    baseRPPerHour: 3.5,
     cleanScore: 1,
     allowedTerrains: ['plains', 'highland'],
     accentColor: '#a78bfa',
@@ -142,9 +142,9 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
     shortName: 'Geotérm.',
     description: 'Generación continua de alta capacidad sin depender del sol ni del viento.',
     synergyTip: '+20% junto a Río · +20% junto a Subestación',
-    cost: 1800,
-    upkeepPerHour: 18,
-    baseOutputMW: 42,
+    cost: 2800,
+    upkeepPerHour: 30,
+    baseOutputMW: 46,
     baseStorageMWh: 0,
     maxFlowMW: 0,
     baseRPPerHour: 0,
@@ -159,11 +159,11 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
     type: 'fusion',
     name: 'Reactor de Fusión',
     shortName: 'Fusión',
-    description: 'La cúspide energética: 180 MW constantes y 100% limpios para megaciudades.',
+    description: 'Megainfraestructura de 190 MW constantes y 100% limpios para megaciudades.',
     synergyTip: '+25% junto a Río · +20% junto a Subestación',
-    cost: 8500,
-    upkeepPerHour: 65,
-    baseOutputMW: 180,
+    cost: 13500,
+    upkeepPerHour: 115,
+    baseOutputMW: 190,
     baseStorageMWh: 0,
     maxFlowMW: 0,
     baseRPPerHour: 0,
@@ -227,10 +227,10 @@ export const WEATHERS: Record<WeatherType, WeatherMeta> = {
   heatwave: {
     id: 'heatwave',
     name: 'Ola de Calor',
-    solarMult: 1.25,
-    windMult: 0.72,
-    demandMult: 1.28,
-    priceMult: 1.32,
+    solarMult: 1.2,
+    windMult: 0.7,
+    demandMult: 1.32,
+    priceMult: 1.28,
     color: '#fb923c',
   },
   storm: {
@@ -238,8 +238,8 @@ export const WEATHERS: Record<WeatherType, WeatherMeta> = {
     name: 'Tormenta',
     solarMult: 0.25,
     windMult: 1.55,
-    demandMult: 1.15,
-    priceMult: 1.25,
+    demandMult: 1.16,
+    priceMult: 1.22,
     color: '#818cf8',
   },
 };
@@ -254,7 +254,16 @@ export function getDemolishRefund(type: BuildingType, level: 1 | 2 | 3): number 
   let totalSpent = BUILDINGS[type].cost;
   if (level >= 2) totalSpent += getUpgradeCost(type, 2);
   if (level >= 3) totalSpent += getUpgradeCost(type, 3);
-  return Math.round(totalSpent * 0.5);
+  return Math.round(totalSpent * 0.45);
+}
+
+export function getRepairCost(type: BuildingType, level: 1 | 2 | 3, condition: number): number {
+  const missing = Math.max(0, 100 - condition);
+  if (missing <= 0) return 0;
+  let value = BUILDINGS[type].cost;
+  if (level >= 2) value += getUpgradeCost(type, 2);
+  if (level >= 3) value += getUpgradeCost(type, 3);
+  return Math.max(25, Math.round((value * 0.38 * missing) / 100));
 }
 
 export function getLevelOutputMult(level: 1 | 2 | 3): number {
@@ -263,4 +272,8 @@ export function getLevelOutputMult(level: 1 | 2 | 3): number {
 
 export function getLevelUpkeep(type: BuildingType, level: 1 | 2 | 3): number {
   return Math.round(BUILDINGS[type].upkeepPerHour * LEVEL_UPKEEP_MULT[level] * 10) / 10;
+}
+
+export function getParcelPurchaseCost(parcelsBought: number): number {
+  return Math.round((1400 + parcelsBought * 750 + Math.pow(parcelsBought, 1.45) * 220) / 50) * 50;
 }

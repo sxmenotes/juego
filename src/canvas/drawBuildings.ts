@@ -116,7 +116,7 @@ export function drawTerrainTile(
     ctx.restore();
 
     // Subtle autonomous glowing river barge on select river tiles
-    if (!tile.building && ((tile.x === 7 && tile.y === 3) || (tile.x === 6 && tile.y === 7))) {
+    if (!tile.building && tile.owned && ((tile.x === 11 && tile.y === 5) || (tile.x === 11 && tile.y === 10))) {
       const drift = Math.sin(timeSec * 0.7 + tile.y) * 10 * zoom;
       const bx = sx + drift;
       const by = topY + hh + drift * 0.25;
@@ -135,6 +135,16 @@ export function drawTerrainTile(
   } else if (tile.terrain === 'industrial') {
     drawIsoBox(ctx, sx, topY, hw, hh, baseDepth, '#2a2b34', '#18181f', '#20212a', 'rgba(251, 146, 60, 0.18)');
     drawIndustrialBlocks(ctx, sx, topY + hh, zoom, nightFactor, timeSec);
+  }
+
+  // Dim unowned outer parcels so owned territory reads clearly at a glance
+  if (!tile.owned) {
+    drawDiamondPath(ctx, sx, topY, hw, hh);
+    ctx.fillStyle = 'rgba(4, 9, 20, 0.56)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
   }
 
   return { topX: sx, topY };
@@ -183,7 +193,7 @@ function drawCityTowers(
     stability < 40 && Math.sin(timeSec * 19 + tx * 5 + ty * 7) > 0.35 ? 0.2 : 1;
   const rationingDim = rationingEnabled ? 0.35 : 1;
   const glowIntensity = Math.min(1, 0.35 + nightFactor * 0.65) * flicker * rationingDim;
-  const isCorner = (tx === 4 && ty === 4);
+  const isCorner = (tx === 7 && ty === 7);
   const towers = isCorner
     ? [
         { ox: -14, oy: -4, w: 12, d: 6, h: 42 + heightBoost * 0.8, top: '#334155', l: '#1e293b', r: '#273549', accent: '#38bdf8' },
@@ -304,6 +314,19 @@ export function drawBuilding(
     ctx.strokeStyle = 'rgba(244, 63, 94, 0.9)';
     ctx.lineWidth = 2;
     ctx.stroke();
+  }
+
+  // Damage / wear indicator when condition < 85%
+  const cond = building.condition ?? 100;
+  if (!info.isGhost && cond < 85) {
+    const bw = 26 * zoom;
+    const bh = 3.5 * zoom;
+    const bx = cx - bw / 2;
+    const by = topY - 12 * zoom;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+    ctx.fillStyle = cond < 50 ? '#f43f5e' : '#f59e0b';
+    ctx.fillRect(bx, by, (bw * Math.max(0, cond)) / 100, bh);
   }
 
   // Level pips (Lv 2 & Lv 3)

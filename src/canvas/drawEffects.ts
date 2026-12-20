@@ -1,11 +1,14 @@
 import {
+  ActiveCrisis,
   FloatingText,
+  GRID_CENTER,
   GRID_SIZE,
   GridCoord,
+  PARCEL_SIZE,
   Tile,
   WeatherType,
 } from '../types/game';
-import { HALF_H, HALF_W, getTerrainElevation, gridToScreen } from './isoMath';
+import { HALF_H, HALF_W, drawDiamondPath, getTerrainElevation, gridToScreen } from './isoMath';
 
 /**
  * Returns 0 for bright day (10:00-15:30), 1 for deep night (22:00-04:00), smooth transitions at dawn/dusk.
@@ -80,8 +83,8 @@ export function drawPowerLines(
   timeSec: number,
   isDeficit: boolean
 ): void {
-  const cityAnchorX = 4.5;
-  const cityAnchorY = 4.5;
+  const cityAnchorX = GRID_CENTER;
+  const cityAnchorY = GRID_CENTER;
   const cityPos = gridToScreen(cityAnchorX, cityAnchorY, originX, originY, zoom);
   const cityCy = cityPos.sy + HALF_H * zoom;
 
@@ -326,4 +329,74 @@ export function drawTileHighlight(
   ctx.lineWidth = lineWidth;
   ctx.stroke();
   ctx.restore();
+}
+
+export function drawCrisisAreaOverlay(
+  ctx: CanvasRenderingContext2D,
+  crisis: ActiveCrisis | null,
+  grid: Tile[][],
+  originX: number,
+  originY: number,
+  zoom: number,
+  timeSec: number
+): void {
+  if (!crisis?.area) return;
+  const { x: cx, y: cy, r } = crisis.area;
+  const pulse = 0.22 + 0.12 * Math.sin(timeSec * 4.5);
+  const hw = HALF_W * zoom;
+  const hh = HALF_H * zoom;
+
+  ctx.save();
+  for (let y = 0; y < GRID_SIZE; y++) {
+    for (let x = 0; x < GRID_SIZE; x++) {
+      if (Math.hypot(x - cx, y - cy) > r) continue;
+      const tile = grid[y][x];
+      const pos = gridToScreen(x, y, originX, originY, zoom);
+      const topY = pos.sy - getTerrainElevation(tile.terrain) * zoom;
+      drawDiamondPath(ctx, pos.sx, topY, hw, hh);
+      ctx.fillStyle =
+        crisis.phase === 'warning'
+          ? `rgba(245, 158, 11, ${pulse * 0.75})`
+          : `rgba(244, 63, 94, ${pulse})`;
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+export function drawParcelHoverOverlay(
+  ctx: CanvasRenderingContext2D,
+  px: number,
+  py: number,
+  grid: Tile[][],
+  originX: number,
+  originY: number,
+  zoom: number,
+  label: string,
+  affordable: boolean
+): void {
+  const minX = px * PARCEL_SIZE;
+  const minY = py * PARCEL_SIZE;
+  const hw = HALF_W * zoom;
+  const hh = HALF_H * zoom;
+
+  ctx.save();
+  for (let y = minY; y < minY + PARCEL_SIZE; y++) {
+    for (let x = minX; x < minX + PARCEL_SIZE; x++) {
+      const tile = grid[y]?.[x];
+      if (!tile) continue;
+      const pos = gridToScreen(x, y, originX, originY, zoom);
+      const topY = pos.sy - getTerrainElevation(tile.terrain) * zoom;
+      drawDiamondPath(ctx, pos.sx, topY, hw, hh);
+      ctx.fillStyle = affordable ? 'rgba(34, 211, 238, 0.16)' : 'rgba(244, 63, 94, 0.12)';
+      ctx.fill();
+      ctx.strokeStyle = affordable ? 'rgba(34, 211, 238, 0.55)' : 'rgba(244, 63, 94, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  const centerPos = gridToScreen(minX + 1.5, minY + 1.5, originX, originY, zoom);
+  drawSynergyBadge(ctx, centerPos.sx, centerPos.sy, zoom, label, affordable);
 }

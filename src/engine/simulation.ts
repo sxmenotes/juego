@@ -4,18 +4,23 @@ import {
   WEATHERS,
   getLevelOutputMult,
   getLevelUpkeep,
+  getParcelPurchaseCost,
 } from '../data/buildings';
 import { createContract, generateInitialContracts } from '../data/contracts';
 import { DIFFICULTY_META, pickGridCrisis } from '../data/crises';
 import { pickDecisionEvent } from '../data/events';
 import { generateMap } from '../data/mapGenerator';
 import { createInitialMissions } from '../data/missions';
+import { TECH_MAP } from '../data/techTree';
 import {
+  ActiveCrisis,
   BuildingType,
   Difficulty,
   GameState,
+  GRID_CENTER,
   GRID_SIZE,
   NotificationItem,
+  PARCEL_SIZE,
   TickStats,
   Tile,
   WeatherType,
@@ -34,25 +39,45 @@ export function getWindGustFactor(totalHours: number): number {
 export function getTimeDemandMultiplier(hourOfDay: number, hasDemandResponse = false): number {
   const morning = 0.24 * Math.exp(-Math.pow((hourOfDay - 9.5) / 2.8, 2));
   const midday = 0.26 * Math.exp(-Math.pow((hourOfDay - 14.2) / 3.4, 2));
-  const eveningPeak = 0.48 * Math.exp(-Math.pow((hourOfDay - 19.8) / 2.6, 2));
+  const eveningPeak = 0.5 * Math.exp(-Math.pow((hourOfDay - 19.8) / 2.6, 2));
   const isEveningPeak = hourOfDay >= 18 && hourOfDay <= 22.5;
   const shavedEvening = hasDemandResponse && isEveningPeak ? eveningPeak * 0.7 : eveningPeak;
   return 0.65 + morning + midday + shavedEvening;
 }
 
+/**
+ * Tighter, realistic 24h market curve so money is earned through smart planning, not passively handed out.
+ */
 export function getSpotPricePerMWh(
   hourOfDay: number,
   weather: WeatherType,
   hasSmartPricing: boolean,
+  difficulty: Difficulty = 'challenge',
   buffPriceMult = 1
 ): number {
-  let base = 14;
-  if (hourOfDay >= 11 && hourOfDay <= 15.5) base = 9.5;
-  else if (hourOfDay >= 18 && hourOfDay <= 22.5) base = 25;
-  else if (hourOfDay >= 6 && hourOfDay < 11) base = 15.5;
+  let base = 9.5;
+  if (hourOfDay >= 11 && hourOfDay <= 15.5) base = 6.5; // midday solar oversupply
+  else if (hourOfDay >= 18 && hourOfDay <= 22.5) base = 18.5; // evening peak
+  else if (hourOfDay >= 6 && hourOfDay < 11) base = 10.5;
 
   const weatherMult = WEATHERS[weather].priceMult;
-  return base * weatherMult * (hasSmartPricing ? 1.2 : 1) * buffPriceMult;
+  const diffMult = DIFFICULTY_META[difficulty].priceMult;
+  return base * weatherMult * diffMult * (hasSmartPricing ? 1.18 : 1) * buffPriceMult;
+}
+
+export function getCrisisIntensity(crisis: ActiveCrisis | null): number {
+  if (!crisis || crisis.phase !== 'active') return 0;
+  const elapsed = Math.max(0, crisis.durationHours - crisis.hoursLeft);
+  const progress = crisis.durationHours > 0 ? elapsed / crisis.durationHours : 1;
+  // Smooth bell-plateau ramp: ramps up over first 20%, peak middle 65%, eases out last 15%
+  if (progress < 0.2) return Math.max(0.15, progress / 0.2);
+  if (progress > 0.85) return Math.max(0.2, (1 - progress) / 0.15);
+  return 1;
+}
+
+function lerpFactor(targetMult: number | undefined, intensity: number): number {
+  if (targetMult === undefined) return 1;
+  return 1 + (targetMult - 1) * intensity;
 }
 
 export function countUrbanTiles(grid: Tile[][]): { cityTiles: number; industrialTiles: number } {
@@ -69,43 +94,50 @@ export function countUrbanTiles(grid: Tile[][]): { cityTiles: number; industrial
 }
 
 /**
- * Steep escalating base demand driven by actual city footprint, city level, daily growth & difficulty.
+ * Unbounded continuously growing city demand:
+ * - No upper cap on cityLevel or daily organic growth!
+ * - Even after visual city tiles stop spawning, demand keeps compounding smoothly.
  */
 export function getBaseCityDemandMW(
   cityLevel: number,
   cityTiles = 4,
-  industrialTiles = 2,
+  industrialTiles = 3,
   day = 1,
-  difficulty: Difficulty = 'challenge'
+  difficulty: Difficulty = 'challenge',
+  demandGrowthMult = 1
 ): number {
-  const footprint = cityTiles * 3.2 + industrialTiles * 2.8;
-  const levelCurve = Math.pow(Math.max(0, cityLevel - 1), 1.5) * 11;
-  const organicGrowth = 1 + Math.min(0.85, (Math.max(1, day) - 1) * 0.055);
+  const footprint = cityTiles * 2.8 + industrialTiles * 2.2;
+  const levelCurve = Math.pow(Math.max(0, cityLevel - 1), 1.48) * 11.5;
+  const organicGrowth = Math.pow(1.06, Math.max(0, day - 1)); // unbounded daily population/industry growth!
   const diffMult = DIFFICULTY_META[difficulty].demandMult;
-  return (6 + footprint + levelCurve) * organicGrowth * diffMult;
+  return (5 + footprint + levelCurve) * organicGrowth * demandGrowthMult * diffMult;
 }
 
 export function computeCityXPToNext(cityLevel: number): number {
-  return 65 + (cityLevel - 1) * 45;
+  return Math.round(70 + (cityLevel - 1) * 48);
 }
 
 /**
- * Guaranteed dynamic city expansion: finds an empty plains tile orthogonally adjacent
- * to the existing city (fallback: closest empty plains tile to center), turning it into 'city'.
- * At levels 4 and 7, also converts an outer plains tile into 'industrial'.
+ * Expands the city onto an adjacent empty owned plains tile (up to 22 city tiles so space remains for plants).
+ * Demand continues growing infinitely via cityLevel + organicGrowth regardless of visual tiles!
  */
 export function expandCityFootprint(
   grid: Tile[][],
   newCityLevel: number
 ): { grid: Tile[][]; expandedCity: boolean; expandedIndustrial: boolean } {
+  const { cityTiles } = countUrbanTiles(grid);
+  if (cityTiles >= 22) {
+    return { grid, expandedCity: false, expandedIndustrial: false };
+  }
+
   const candidatesAdj: { x: number; y: number; dist: number }[] = [];
   const candidatesAny: { x: number; y: number; dist: number }[] = [];
 
   for (let y = 0; y < GRID_SIZE; y++) {
     for (let x = 0; x < GRID_SIZE; x++) {
       const tile = grid[y][x];
-      if (tile.terrain !== 'plains' || tile.building) continue;
-      const dist = Math.hypot(x - 4.5, y - 4.5);
+      if (tile.terrain !== 'plains' || tile.building || !tile.owned) continue;
+      const dist = Math.hypot(x - GRID_CENTER, y - GRID_CENTER);
       candidatesAny.push({ x, y, dist });
       const neighbors = getNeighbors(grid, x, y);
       if (neighbors.some((n) => n.terrain === 'city')) {
@@ -131,10 +163,10 @@ export function expandCityFootprint(
     expandedCity = true;
   }
 
-  if (newCityLevel === 4 || newCityLevel === 7) {
+  if (newCityLevel === 4 || newCityLevel === 7 || newCityLevel === 10) {
     const indCandidates = candidatesAny
       .filter((c) => !cityPick || c.x !== cityPick.x || c.y !== cityPick.y)
-      .sort((a, b) => b.dist - a.dist); // outer edge
+      .sort((a, b) => b.dist - a.dist);
     const indPick = indCandidates[0];
     if (indPick) {
       nextGrid = nextGrid.map((row, ry) =>
@@ -147,6 +179,11 @@ export function expandCityFootprint(
   }
 
   return { grid: nextGrid, expandedCity, expandedIndustrial };
+}
+
+export function getConditionEfficiency(condition = 100): number {
+  if (condition >= 85) return 1;
+  return Math.max(0.35, 0.35 + (condition / 85) * 0.65);
 }
 
 export function computeGridMetrics(state: GameState): {
@@ -165,11 +202,15 @@ export function computeGridMetrics(state: GameState): {
   cleanWeightedSum: number;
 } {
   const weatherMeta = WEATHERS[state.weather];
+  const diffMeta = DIFFICULTY_META[state.difficulty];
+  const intensity = getCrisisIntensity(state.activeCrisis);
+
   const buffWindMult = state.activeBuffs.reduce((m, b) => m * (b.windMult ?? 1), 1);
-  const crisisSolarMult = state.activeCrisis?.solarMult ?? 1;
-  const crisisWindMult = state.activeCrisis?.windMult ?? 1;
-  const crisisGenMult = state.activeCrisis?.genMult ?? 1;
-  const crisisUpkeepMult = state.activeCrisis?.upkeepMult ?? 1;
+  const crisisSolarMult = lerpFactor(state.activeCrisis?.solarMult, intensity);
+  const crisisWindMult = lerpFactor(state.activeCrisis?.windMult, intensity);
+  const crisisHydroMult = lerpFactor(state.activeCrisis?.hydroMult, intensity);
+  const crisisGenMult = lerpFactor(state.activeCrisis?.genMult, intensity);
+  const crisisUpkeepMult = lerpFactor(state.activeCrisis?.upkeepMult, intensity);
   const overdriveMult = state.overdriveHoursLeft > 0 ? 1.35 : 1;
   const overdriveUpkeepMult = state.overdriveHoursLeft > 0 ? 2.0 : 1;
 
@@ -201,12 +242,17 @@ export function computeGridMetrics(state: GameState): {
       const def = BUILDINGS[b.type];
       const levelMult = getLevelOutputMult(b.level);
       const syn = getTileSynergies(state.grid, x, y, b.type, state.unlockedTechIds);
+      const condEff = getConditionEfficiency(b.condition ?? 100);
 
-      let tileUpkeep = getLevelUpkeep(b.type, b.level) * crisisUpkeepMult * overdriveUpkeepMult;
-      if (hasPredictive) tileUpkeep *= 0.75;
+      let tileUpkeep =
+        getLevelUpkeep(b.type, b.level) *
+        diffMeta.upkeepMult *
+        crisisUpkeepMult *
+        overdriveUpkeepMult;
+      if (hasPredictive) tileUpkeep *= 0.8;
       upkeepPerHour += tileUpkeep;
 
-      const genBoost = crisisGenMult * overdriveMult;
+      const genBoost = crisisGenMult * overdriveMult * condEff;
       let outMW = 0;
       if (b.type === 'solar') {
         outMW = def.baseOutputMW * levelMult * syn.totalMultiplier * solarFactor * genBoost;
@@ -218,7 +264,7 @@ export function computeGridMetrics(state: GameState): {
         outMW = def.baseOutputMW * levelMult * syn.totalMultiplier * genBoost;
         gasMW += outMW;
       } else if (b.type === 'hydro') {
-        outMW = def.baseOutputMW * levelMult * syn.totalMultiplier * genBoost;
+        outMW = def.baseOutputMW * levelMult * syn.totalMultiplier * crisisHydroMult * genBoost;
         hydroMW += outMW;
       } else if (b.type === 'geothermal') {
         outMW = def.baseOutputMW * levelMult * syn.totalMultiplier * genBoost;
@@ -227,13 +273,13 @@ export function computeGridMetrics(state: GameState): {
         outMW = def.baseOutputMW * levelMult * syn.totalMultiplier * genBoost;
         fusionMW += outMW;
       } else if (b.type === 'battery') {
-        const cap = def.baseStorageMWh * levelMult * syn.totalMultiplier;
-        const flow = def.maxFlowMW * levelMult * (hasHVInverters ? 1.5 : 1);
+        const cap = def.baseStorageMWh * levelMult * syn.totalMultiplier * condEff;
+        const flow = def.maxFlowMW * levelMult * (hasHVInverters ? 1.5 : 1) * condEff;
         batteryCapacityMWh += cap;
         maxChargeMW += flow;
         maxDischargeMW += flow;
       } else if (b.type === 'research_lab') {
-        rpPerHour += def.baseRPPerHour * levelMult * syn.totalMultiplier;
+        rpPerHour += def.baseRPPerHour * levelMult * syn.totalMultiplier * condEff;
       }
 
       if (outMW > 0) {
@@ -268,6 +314,7 @@ export function canBuildOnTile(
 ): { ok: boolean; reason?: string } {
   const tile = state.grid[y]?.[x];
   if (!tile) return { ok: false, reason: 'Fuera del mapa' };
+  if (!tile.owned) return { ok: false, reason: 'Parcela sin comprar (clic para expandir)' };
   if (tile.building) return { ok: false, reason: 'Casilla ocupada' };
 
   const def = BUILDINGS[type];
@@ -290,14 +337,74 @@ export function canBuildOnTile(
   return { ok: true };
 }
 
+export function canBuyParcel(
+  state: GameState,
+  px: number,
+  py: number
+): { ok: boolean; cost: number; reason?: string } {
+  const cost = getParcelPurchaseCost(state.parcelsBought);
+  const maxParcel = Math.floor(GRID_SIZE / PARCEL_SIZE) - 1;
+  if (px < 0 || py < 0 || px > maxParcel || py > maxParcel) {
+    return { ok: false, cost, reason: 'Parcela inválida' };
+  }
+  const sampleTile = state.grid[py * PARCEL_SIZE]?.[px * PARCEL_SIZE];
+  if (!sampleTile) return { ok: false, cost, reason: 'Fuera del mapa' };
+  if (sampleTile.owned) return { ok: false, cost, reason: 'Ya te pertenece' };
+
+  // Must be orthogonally adjacent to an already-owned parcel
+  const dirs = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+  ];
+  const adjacentOwned = dirs.some(([dx, dy]) => {
+    const nx = (px + dx) * PARCEL_SIZE;
+    const ny = (py + dy) * PARCEL_SIZE;
+    return Boolean(state.grid[ny]?.[nx]?.owned);
+  });
+  if (!adjacentOwned) return { ok: false, cost, reason: 'Compra primero una parcela adyacente' };
+  if (state.cash < cost) return { ok: false, cost, reason: `Necesitas $${cost}` };
+  return { ok: true, cost };
+}
+
+export function canStartResearch(
+  state: GameState,
+  techId: string
+): { ok: boolean; reason?: string; needsCash: boolean } {
+  const node = TECH_MAP[techId];
+  if (!node) return { ok: false, reason: 'Tecnología desconocida', needsCash: false };
+  if (state.unlockedTechIds.includes(techId)) {
+    return { ok: false, reason: 'Ya investigada', needsCash: false };
+  }
+  if (node.exclusiveWith) {
+    if (
+      state.unlockedTechIds.includes(node.exclusiveWith) ||
+      state.researchPaid.includes(node.exclusiveWith) ||
+      state.activeResearchId === node.exclusiveWith
+    ) {
+      const exName = TECH_MAP[node.exclusiveWith]?.name ?? node.exclusiveWith;
+      return { ok: false, reason: `Excluyente con ${exName}`, needsCash: false };
+    }
+  }
+  if (node.requires && node.requires.some((req) => !state.unlockedTechIds.includes(req))) {
+    return { ok: false, reason: 'Faltan prerrequisitos', needsCash: false };
+  }
+  const alreadyPaid = state.researchPaid.includes(techId);
+  if (!alreadyPaid && state.cash < node.costCash) {
+    return { ok: false, reason: `Necesitas $${node.costCash} para iniciar`, needsCash: true };
+  }
+  return { ok: true, needsCash: !alreadyPaid };
+}
+
 function pickNextWeather(current: WeatherType): WeatherType {
   const pool = WEATHER_LIST.filter((w) => w !== current);
   const weights: Record<WeatherType, number> = {
-    clear: 2.6,
+    clear: 2.5,
     windy: 2.4,
     cloudy: 2.2,
     heatwave: 1.8,
-    storm: 1.6,
+    storm: 1.7,
   };
   const total = pool.reduce((s, w) => s + weights[w], 0);
   let r = Math.random() * total;
@@ -310,23 +417,26 @@ function pickNextWeather(current: WeatherType): WeatherType {
 
 export function createInitialState(difficulty: Difficulty = 'challenge'): GameState {
   const grid = generateMap();
-  grid[6][4].building = {
+  // Starter Solar Array in the foreground (south of the central 2x2 City Core (7,7)-(8,8))
+  grid[9][7].building = {
     id: 'starter-solar-1',
     type: 'solar',
     level: 1,
     builtAtHour: 0,
+    condition: 100,
   };
 
   const { cityTiles, industrialTiles } = countUrbanTiles(grid);
   const initialDemand =
-    getBaseCityDemandMW(1, cityTiles, industrialTiles, 1, difficulty) *
+    getBaseCityDemandMW(1, cityTiles, industrialTiles, 1, difficulty, 1) *
     getTimeDemandMultiplier(8.0);
+  const initialSpot = getSpotPricePerMWh(8.0, 'clear', false, difficulty);
 
   const emptyStats: TickStats = {
     demandMW: initialDemand,
     contractDemandMW: 0,
-    generationMW: 10,
-    solarMW: 10,
+    generationMW: 9,
+    solarMW: 9,
     windMW: 0,
     gasMW: 0,
     hydroMW: 0,
@@ -334,31 +444,43 @@ export function createInitialState(difficulty: Difficulty = 'challenge'): GameSt
     fusionMW: 0,
     importedMW: 0,
     exportedMW: 0,
+    curtailedMW: 0,
     batteryDeltaMW: 0,
-    deliveredMW: 10,
-    netMW: 10 - initialDemand,
-    revenuePerHour: 155,
+    batteryGridBuyMW: 0,
+    batteryStatus: 'Sin baterías construidas',
+    importStatus: 'En espera · compra automática si faltan MW ($42/MWh)',
+    importCapMW: 18,
+    importPrice: 42,
+    deliveredMW: 9,
+    netMW: 9 - initialDemand,
+    revenuePerHour: 95,
     exportRevPerHour: 0,
     importCostPerHour: 0,
     carbonTaxPerHour: 0,
-    upkeepPerHour: 4,
-    subsidyPerHour: 31,
+    upkeepPerHour: 7,
+    subsidyPerHour: 14,
     loanRepayPerHour: 0,
-    netCashflowPerHour: 182,
-    spotPrice: 15.5,
+    loanInterestPerHour: 0,
+    netCashflowPerHour: 102,
+    spotPrice: initialSpot,
     cleanRatio: 1,
     rpPerHour: 0,
+    researchRatePerHour: 0,
     maxChargeMW: 0,
     maxDischargeMW: 0,
   };
 
   const state: GameState = {
-    version: 3,
+    version: 4,
     difficulty,
     grid,
-    cash: 2400,
+    cash: 2200,
     loanDebt: 0,
-    researchPoints: 5,
+    researchPoints: 0,
+    activeResearchId: null,
+    researchProgress: {},
+    researchPaid: [],
+    parcelsBought: 0,
     totalHours: 0,
     day: 1,
     hourOfDay: 8.0,
@@ -370,6 +492,7 @@ export function createInitialState(difficulty: Difficulty = 'challenge'): GameSt
     cityLevel: 1,
     cityXP: 0,
     cityXPToNext: computeCityXPToNext(1),
+    demandGrowthMult: 1,
     stability: 100,
     trust: 100,
     rationingEnabled: false,
@@ -395,11 +518,11 @@ export function createInitialState(difficulty: Difficulty = 'challenge'): GameSt
       {
         totalHour: 0,
         demandMW: Math.round(initialDemand * 10) / 10,
-        supplyMW: 10,
+        supplyMW: 9,
         batterySoC: 0,
-        cash: 2400,
-        netCashflow: 180,
-        spotPrice: 15.5,
+        cash: 2200,
+        netCashflow: 80,
+        spotPrice: Math.round(initialSpot * 10) / 10,
       },
     ],
     lastTelemetryHour: 0,
@@ -415,29 +538,16 @@ export function createInitialState(difficulty: Difficulty = 'challenge'): GameSt
       peakDemandMW: initialDemand,
       crisesSurvived: 0,
       cityTilesCount: cityTiles,
+      buildingsDamaged: 0,
     },
     pendingNotifications: [],
     pendingBlackoutEvent: false,
   };
 
-  const m = computeGridMetrics(state);
-  state.batteryCapacityMWh = m.batteryCapacityMWh;
-  state.lastTickStats = {
-    ...emptyStats,
-    demandMW: initialDemand,
-    generationMW: m.generationMW,
-    solarMW: m.solarMW,
-    windMW: m.windMW,
-    gasMW: m.gasMW,
-    hydroMW: m.hydroMW,
-    geoMW: m.geoMW,
-    fusionMW: m.fusionMW,
-    deliveredMW: Math.min(initialDemand, m.generationMW),
-    netMW: m.generationMW - initialDemand,
-    upkeepPerHour: m.upkeepPerHour,
-    rpPerHour: m.rpPerHour,
-    spotPrice: getSpotPricePerMWh(state.hourOfDay, state.weather, false),
-  };
+  // Compute exact initial lastTickStats via zero-impact simulation preview so paused frame 0 matches live tick 100%
+  const preview = simulateTick(state, 0.0001);
+  state.batteryCapacityMWh = preview.batteryCapacityMWh;
+  state.lastTickStats = preview.lastTickStats;
 
   return state;
 }
@@ -488,12 +598,89 @@ export function evaluateMissions(state: GameState): void {
   }
 }
 
+function applyCrisisDamageToGrid(
+  grid: Tile[][],
+  crisis: ActiveCrisis,
+  dtHours: number,
+  intensity: number,
+  hasShielding: boolean,
+  isOnset: boolean
+): { grid: Tile[][]; hitCount: number } {
+  const dmgMult = hasShielding ? 0.5 : 1;
+  let hitCount = 0;
+  let clonedGrid: Tile[][] | null = null;
+
+  const ensureClone = () => {
+    if (!clonedGrid) {
+      clonedGrid = grid.map((row) =>
+        row.map((t) => (t.building ? { ...t, building: { ...t.building } } : t))
+      );
+    }
+    return clonedGrid;
+  };
+
+  if (isOnset && crisis.onsetDamageCount && crisis.onsetDamageCount > 0) {
+    // Earthquake: hit N random buildings immediately on onset
+    const builtCoords: { x: number; y: number }[] = [];
+    for (let y = 0; y < GRID_SIZE; y++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        if (grid[y][x].building) builtCoords.push({ x, y });
+      }
+    }
+    for (let i = builtCoords.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [builtCoords[i], builtCoords[j]] = [builtCoords[j], builtCoords[i]];
+    }
+    const targets = builtCoords.slice(0, crisis.onsetDamageCount);
+    if (targets.length > 0) {
+      const g = ensureClone();
+      for (const c of targets) {
+        const b = g[c.y][c.x].building;
+        if (!b) continue;
+        const loss = (28 + Math.random() * 18) * dmgMult;
+        b.condition = Math.max(20, Math.round(((b.condition ?? 100) - loss) * 10) / 10);
+        hitCount++;
+      }
+    }
+    return { grid: clonedGrid ?? grid, hitCount };
+  }
+
+  if (crisis.damageRate && intensity > 0.1) {
+    const pTick = crisis.damageRate * intensity * dtHours;
+    for (let y = 0; y < GRID_SIZE; y++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        const tile = grid[y][x];
+        if (!tile.building) continue;
+        if (crisis.damageTypes && !crisis.damageTypes.includes(tile.building.type)) continue;
+        if (crisis.damageTerrains && !crisis.damageTerrains.includes(tile.terrain)) continue;
+        if (crisis.area && Math.hypot(x - crisis.area.x, y - crisis.area.y) > crisis.area.r) continue;
+
+        if (Math.random() < pTick) {
+          const g = ensureClone();
+          const b = g[y][x].building!;
+          const loss = (14 + Math.random() * 12) * dmgMult;
+          b.condition = Math.max(15, Math.round(((b.condition ?? 100) - loss) * 10) / 10);
+          hitCount++;
+        }
+      }
+    }
+  }
+
+  return { grid: clonedGrid ?? grid, hitCount };
+}
+
 export function simulateTick(prev: GameState, dtHours: number): GameState {
   if (dtHours <= 0 || prev.gameOver) return prev;
 
   const pendingNotifications: Omit<NotificationItem, 'id' | 'timestamp'>[] = [];
   let pendingBlackoutEvent = false;
   const diffMeta = DIFFICULTY_META[prev.difficulty];
+  const hasPredictive = prev.unlockedTechIds.includes('predictive_maint');
+  const hasShielding = prev.unlockedTechIds.includes('surge_shielding');
+  const hasFirewall = prev.unlockedTechIds.includes('cyber_firewall');
+  const hasMicrogrids = prev.unlockedTechIds.includes('smart_microgrids');
+  const hasHV = prev.unlockedTechIds.includes('hv_inverters');
+  const hasRadar = prev.unlockedTechIds.includes('weather_radar');
 
   const next: GameState = {
     ...prev,
@@ -504,6 +691,8 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
       .map((b) => ({ ...b, hoursLeft: b.hoursLeft - dtHours }))
       .filter((b) => b.hoursLeft > 0),
     activeCrisis: prev.activeCrisis ? { ...prev.activeCrisis } : null,
+    researchProgress: { ...prev.researchProgress },
+    unlockedTechIds: [...prev.unlockedTechIds],
     overdriveHoursLeft: Math.max(0, prev.overdriveHoursLeft - dtHours),
     overdriveCooldownHours: Math.max(0, prev.overdriveCooldownHours - dtHours),
     telemetry: prev.telemetry,
@@ -521,39 +710,111 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
     next.hourOfDay = totalHourOfClock;
   }
 
-  // Active Crisis countdown & resolution
-  if (next.activeCrisis) {
-    next.activeCrisis.hoursLeft -= dtHours;
-    if (next.activeCrisis.hoursLeft <= 0) {
-      const finished = next.activeCrisis;
-      next.activeCrisis = null;
-      next.stats.crisesSurvived += 1;
-      const rewardCash = !finished.hadBlackoutDuringCrisis ? finished.survivalRewardCash ?? 0 : 0;
-      const rewardTrust = !finished.hadBlackoutDuringCrisis ? finished.survivalRewardTrust ?? 5 : 0;
-      next.cash += rewardCash;
-      next.trust = Math.min(100, next.trust + rewardTrust);
-      next.crisisCooldownHours =
-        diffMeta.crisisCooldownMin +
-        Math.random() * (diffMeta.crisisCooldownMax - diffMeta.crisisCooldownMin);
+  // Gentle natural wear on built structures (slower with Predictive AI, faster during Overdrive)
+  const wearPerHour = (0.28 * (hasPredictive ? 0.65 : 1)) * (next.overdriveHoursLeft > 0 ? 2.4 : 1);
+  if (wearPerHour > 0) {
+    next.grid = next.grid.map((row) =>
+      row.map((t) =>
+        t.building
+          ? {
+              ...t,
+              building: {
+                ...t.building,
+                condition: Math.max(40, (t.building.condition ?? 100) - wearPerHour * dtHours),
+              },
+            }
+          : t
+      )
+    );
+  }
 
-      pendingNotifications.push({
-        title: `Crisis superada: ${finished.title}`,
-        message: !finished.hadBlackoutDuringCrisis
-          ? `¡Sin apagones! +$${rewardCash} y +${rewardTrust}% Confianza.`
-          : 'La red se ha estabilizado tras la crisis.',
-        tone: !finished.hadBlackoutDuringCrisis ? 'success' : 'info',
-      });
+  // Active Crisis phase management: warning -> active (ramped) -> resolved!
+  if (next.activeCrisis) {
+    if (next.activeCrisis.phase === 'warning') {
+      next.activeCrisis.warningHoursLeft -= dtHours;
+      if (next.activeCrisis.warningHoursLeft <= 0) {
+        next.activeCrisis.phase = 'active';
+        next.activeCrisis.warningHoursLeft = 0;
+        pendingBlackoutEvent = true;
+
+        // Apply onset damage (e.g., Earthquake)
+        const onset = applyCrisisDamageToGrid(
+          next.grid,
+          next.activeCrisis,
+          dtHours,
+          1,
+          hasShielding,
+          true
+        );
+        next.grid = onset.grid;
+        if (onset.hitCount > 0) {
+          next.activeCrisis.buildingsDamaged = (next.activeCrisis.buildingsDamaged ?? 0) + onset.hitCount;
+          next.stats.buildingsDamaged += onset.hitCount;
+        }
+
+        pendingNotifications.push({
+          title: `¡IMPACTO: ${next.activeCrisis.title}!`,
+          message:
+            onset.hitCount > 0
+              ? `¡${onset.hitCount} instalaciones dañadas! Repáralas desde el mapa o Finanzas.`
+              : next.activeCrisis.description,
+          tone: 'danger',
+        });
+      }
+    } else {
+      // Active phase: gradual damage & countdown
+      const intensity = getCrisisIntensity(next.activeCrisis);
+      const dmg = applyCrisisDamageToGrid(
+        next.grid,
+        next.activeCrisis,
+        dtHours,
+        intensity,
+        hasShielding,
+        false
+      );
+      if (dmg.hitCount > 0) {
+        next.grid = dmg.grid;
+        next.activeCrisis.buildingsDamaged = (next.activeCrisis.buildingsDamaged ?? 0) + dmg.hitCount;
+        next.stats.buildingsDamaged += dmg.hitCount;
+      }
+
+      next.activeCrisis.hoursLeft -= dtHours;
+      if (next.activeCrisis.hoursLeft <= 0) {
+        const finished = next.activeCrisis;
+        next.activeCrisis = null;
+        next.stats.crisesSurvived += 1;
+
+        if (finished.permanentDemandBoost) {
+          next.demandGrowthMult *= finished.permanentDemandBoost;
+        }
+
+        const rewardCash = !finished.hadBlackoutDuringCrisis ? finished.survivalRewardCash ?? 0 : 0;
+        const rewardTrust = !finished.hadBlackoutDuringCrisis ? finished.survivalRewardTrust ?? 5 : 0;
+        next.cash += rewardCash;
+        next.trust = Math.min(100, next.trust + rewardTrust);
+        next.crisisCooldownHours =
+          diffMeta.crisisCooldownMin +
+          Math.random() * (diffMeta.crisisCooldownMax - diffMeta.crisisCooldownMin);
+
+        pendingNotifications.push({
+          title: `Crisis superada: ${finished.title}`,
+          message: !finished.hadBlackoutDuringCrisis
+            ? `¡Sin apagones! +$${rewardCash} y +${rewardTrust}% Confianza.`
+            : 'La red se ha estabilizado tras la crisis.',
+          tone: !finished.hadBlackoutDuringCrisis ? 'success' : 'info',
+        });
+      }
     }
   } else if (next.totalHours >= 14 && !next.activeEvent) {
     next.crisisCooldownHours -= dtHours;
     if (next.crisisCooldownHours <= 0) {
-      const crisis = pickGridCrisis(next.cityLevel, next.difficulty);
+      const crisis = pickGridCrisis(next.cityLevel, next.difficulty, hasRadar);
       next.activeCrisis = crisis;
-      pendingBlackoutEvent = true; // triggers warning audio cue
+      pendingBlackoutEvent = true;
       pendingNotifications.push({
-        title: `¡CRISIS: ${crisis.title}!`,
-        message: crisis.description,
-        tone: 'danger',
+        title: `⚠️ Aviso (${Math.ceil(crisis.warningHoursLeft)}h): ${crisis.title}`,
+        message: crisis.prepTip,
+        tone: 'warning',
       });
     }
   }
@@ -593,17 +854,26 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
   const hasDemandResponse = next.unlockedTechIds.includes('demand_response');
   const hasSmartPricing = next.unlockedTechIds.includes('smart_pricing');
   const hasCarbonCredits = next.unlockedTechIds.includes('carbon_credits');
+  const hasArbitrageTech = next.unlockedTechIds.includes('spot_arbitrage');
 
   const buffDemandMult = next.activeBuffs.reduce((m, b) => m * (b.demandMult ?? 1), 1);
   const buffExtraMW = next.activeBuffs.reduce((s, b) => s + (b.extraDemandMW ?? 0), 0);
   const buffPriceMult = next.activeBuffs.reduce((m, b) => m * (b.priceMult ?? 1), 1);
-  const crisisDemandMult = next.activeCrisis?.demandMult ?? 1;
+  const intensity = getCrisisIntensity(next.activeCrisis);
+  const crisisDemandMult = lerpFactor(next.activeCrisis?.demandMult, intensity);
 
   const activeContract = next.contracts.find((c) => c.status === 'active');
   const contractDemandMW = activeContract ? activeContract.extraDemandMW : 0;
 
   let rawDemandMW =
-    getBaseCityDemandMW(next.cityLevel, cityTiles, industrialTiles, next.day, next.difficulty) *
+    getBaseCityDemandMW(
+      next.cityLevel,
+      cityTiles,
+      industrialTiles,
+      next.day,
+      next.difficulty,
+      next.demandGrowthMult
+    ) *
       getTimeDemandMultiplier(next.hourOfDay, hasDemandResponse) *
       weatherMeta.demandMult *
       buffDemandMult *
@@ -611,10 +881,11 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
     contractDemandMW +
     buffExtraMW;
 
-  // Drastic Countermeasure: Rationing cuts demand by 30% at a trust & revenue cost!
+  // Drastic Countermeasure: Rationing cuts demand by 30%
   if (next.rationingEnabled) {
     rawDemandMW *= 0.7;
-    next.trust = Math.max(0, next.trust - 4.5 * dtHours);
+    const trustDrain = hasMicrogrids ? 2.7 : 4.5;
+    next.trust = Math.max(0, next.trust - trustDrain * dtHours);
   }
 
   const demandMW = rawDemandMW;
@@ -622,60 +893,146 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
     next.stats.peakDemandMW = demandMW;
   }
 
-  const spotPrice = getSpotPricePerMWh(next.hourOfDay, next.weather, hasSmartPricing, buffPriceMult);
+  const spotPrice = getSpotPricePerMWh(
+    next.hourOfDay,
+    next.weather,
+    hasSmartPricing,
+    next.difficulty,
+    buffPriceMult
+  );
   const netMW = metrics.generationMW - demandMW;
 
-  // Battery charge / discharge physics
+  // Interconnect cap & price
+  const baseImportCap = hasHV ? 30 : 18;
+  const importCapMW =
+    next.activeCrisis?.phase === 'active' && next.activeCrisis.importCapMW !== undefined
+      ? next.activeCrisis.importCapMW
+      : baseImportCap;
+  const importPrice = 42;
+
+  // Battery dispatch (3 transparent modes: auto, reserve, arbitrage)
+  const effectiveBatteryMode =
+    next.batteryMode === 'arbitrage' && !hasArbitrageTech ? 'auto' : next.batteryMode;
+  const batteriesLockedByCyber =
+    Boolean(next.activeCrisis?.phase === 'active' && next.activeCrisis.batteryLock) && !hasFirewall;
+
   let batteryDeltaMW = 0;
+  let batteryGridBuyMW = 0;
   let dischargedMW = 0;
   let exportedMW = 0;
+  let curtailedMW = 0;
   let importedMW = 0;
+  let batteryStatus = 'Sin baterías construidas';
 
-  const isLowPriceWindow = spotPrice <= 14;
-  const isPeakPriceWindow = spotPrice >= 21;
+  const isCheapBuyWindow = spotPrice <= 9.0;
+  const isPeakSellWindow = spotPrice >= 15.5;
+  const isEmergencyForReserve =
+    next.stability < 62 || Boolean(next.activeCrisis?.phase === 'active');
 
-  if (netMW > 0) {
-    const shouldArbitrageSell =
-      next.batteryMode === 'arbitrage' &&
-      isPeakPriceWindow &&
-      next.batteryChargeMWh > 0 &&
-      metrics.maxDischargeMW > 0;
+  if (next.batteryCapacityMWh > 0) {
+    if (batteriesLockedByCyber) {
+      batteryStatus = 'Bloqueadas por Ciberataque SCADA';
+    } else if (netMW > 0) {
+      if (
+        effectiveBatteryMode === 'arbitrage' &&
+        isPeakSellWindow &&
+        next.batteryChargeMWh > 0 &&
+        metrics.maxDischargeMW > 0
+      ) {
+        const availMW = next.batteryChargeMWh / dtHours;
+        const sellMW = Math.min(metrics.maxDischargeMW * 0.7, availMW);
+        next.batteryChargeMWh -= sellMW * dtHours;
+        batteryDeltaMW = -sellMW;
+        exportedMW = netMW + sellMW;
+        batteryStatus = `Arbitraje · vendiendo pico (+${sellMW.toFixed(0)} MW a $${spotPrice.toFixed(0)})`;
+      } else {
+        const roomMWh = next.batteryCapacityMWh - next.batteryChargeMWh;
+        const maxAllowedMW = roomMWh / dtHours;
+        const chargeRateMW = Math.min(netMW, metrics.maxChargeMW, maxAllowedMW);
+        next.batteryChargeMWh += chargeRateMW * dtHours;
+        batteryDeltaMW = chargeRateMW;
+        const excess = Math.max(0, netMW - chargeRateMW);
+        // Only export up to importCapMW; beyond that gets curtailed
+        exportedMW = Math.min(excess, importCapMW);
+        curtailedMW = Math.max(0, excess - exportedMW);
 
-    if (shouldArbitrageSell) {
-      const availMW = next.batteryChargeMWh / dtHours;
-      const sellMW = Math.min(metrics.maxDischargeMW * 0.65, availMW);
-      next.batteryChargeMWh -= sellMW * dtHours;
-      batteryDeltaMW = -sellMW;
-      exportedMW = netMW + sellMW;
-    } else if (next.batteryCapacityMWh > 0) {
-      const roomMWh = next.batteryCapacityMWh - next.batteryChargeMWh;
-      const maxAllowedMW = roomMWh / dtHours;
-      const chargeRateMW = Math.min(netMW, metrics.maxChargeMW, maxAllowedMW);
-      next.batteryChargeMWh += chargeRateMW * dtHours;
-      batteryDeltaMW = chargeRateMW;
-      exportedMW = Math.max(0, netMW - chargeRateMW);
+        if (chargeRateMW > 0.3) {
+          batteryStatus = `Cargando excedente (+${chargeRateMW.toFixed(0)} MW)`;
+        } else {
+          batteryStatus =
+            effectiveBatteryMode === 'reserve'
+              ? 'Llenas · listas para crisis (100%)'
+              : 'Llenas (100%)';
+        }
+      }
+    } else if (netMW < 0) {
+      const deficitMW = -netMW;
+      const shouldHold =
+        (effectiveBatteryMode === 'reserve' && !isEmergencyForReserve) ||
+        (effectiveBatteryMode === 'arbitrage' && isCheapBuyWindow && next.stability > 78);
+
+      if (next.batteryChargeMWh > 0 && !shouldHold) {
+        const availableMW = next.batteryChargeMWh / dtHours;
+        dischargedMW = Math.min(deficitMW, metrics.maxDischargeMW, availableMW);
+        next.batteryChargeMWh -= dischargedMW * dtHours;
+        batteryDeltaMW = -dischargedMW;
+        batteryStatus =
+          effectiveBatteryMode === 'reserve'
+            ? `Descarga de emergencia (-${dischargedMW.toFixed(0)} MW)`
+            : `Cubriendo déficit (-${dischargedMW.toFixed(0)} MW)`;
+      } else if (effectiveBatteryMode === 'reserve' && !isEmergencyForReserve) {
+        const pct = Math.round((next.batteryChargeMWh / next.batteryCapacityMWh) * 100);
+        batteryStatus = `En reserva para crisis (${pct}%)`;
+      } else if (effectiveBatteryMode === 'arbitrage' && isCheapBuyWindow) {
+        // Arbitrage buys cheap grid power to charge batteries if room exists!
+        const roomMWh = next.batteryCapacityMWh - next.batteryChargeMWh;
+        const maxRoomMW = roomMWh / dtHours;
+        if (maxRoomMW > 0.5 && next.cash > 60 && importCapMW > 0) {
+          batteryGridBuyMW = Math.min(metrics.maxChargeMW * 0.5, maxRoomMW, importCapMW * 0.5);
+          next.batteryChargeMWh += batteryGridBuyMW * dtHours;
+          batteryDeltaMW = batteryGridBuyMW;
+          batteryStatus = `Arbitraje · comprando barato (+${batteryGridBuyMW.toFixed(0)} MW)`;
+        } else {
+          batteryStatus = 'Arbitraje · esperando pico caro';
+        }
+      } else {
+        batteryStatus = 'Descargadas (0%)';
+      }
     } else {
-      exportedMW = netMW;
+      const pct = Math.round((next.batteryChargeMWh / next.batteryCapacityMWh) * 100);
+      batteryStatus = `En espera (${pct}%)`;
     }
-  } else if (netMW < 0) {
-    const deficitMW = -netMW;
-    const canArbitrageHold =
-      next.batteryMode === 'arbitrage' && isLowPriceWindow && next.stability > 78;
+  } else if (netMW > 0) {
+    exportedMW = Math.min(netMW, importCapMW);
+    curtailedMW = Math.max(0, netMW - exportedMW);
+  }
 
-    if (next.batteryChargeMWh > 0 && !canArbitrageHold) {
-      const availableMW = next.batteryChargeMWh / dtHours;
-      dischargedMW = Math.min(deficitMW, metrics.maxDischargeMW, availableMW);
-      next.batteryChargeMWh -= dischargedMW * dtHours;
-      batteryDeltaMW = -dischargedMW;
+  // External Grid Interconnect (emergency import)
+  let importStatus = '';
+  if (netMW < 0) {
+    const remainingDeficit = Math.max(0, -netMW - dischargedMW);
+    if (!next.autoImportEnabled) {
+      importStatus = 'Desactivada · no comprará energía si falta';
+    } else if (importCapMW <= 0) {
+      importStatus = 'CORTADA por crisis (0 MW disponibles)';
+    } else if (remainingDeficit > 0.1 && next.cash > 15) {
+      const maxAffordableMW = next.cash / (importPrice * dtHours);
+      importedMW = Math.min(remainingDeficit, importCapMW, maxAffordableMW);
+      importStatus = `Comprando ${importedMW.toFixed(0)}/${importCapMW} MW de emergencia ($${importPrice}/MWh)`;
+    } else if (remainingDeficit > 0.1) {
+      importStatus = 'Sin fondos para importar emergencia';
+    } else {
+      importStatus = `En espera · respaldo listo hasta ${importCapMW} MW`;
     }
-
-    const remainingDeficit = deficitMW - dischargedMW;
-    // Capped External Grid Interconnect ($42/MWh, cap 18 MW or crisis importCapMW)
-    const interconnectCap = next.activeCrisis?.importCapMW ?? 18;
-    if (remainingDeficit > 0.1 && next.autoImportEnabled && interconnectCap > 0 && next.cash > 15) {
-      const importRate = 42;
-      const maxAffordableMW = next.cash / (importRate * dtHours);
-      importedMW = Math.min(remainingDeficit, interconnectCap, maxAffordableMW);
+  } else {
+    if (!next.autoImportEnabled) {
+      importStatus = 'Desactivada · sin respaldo externo';
+    } else if (importCapMW <= 0) {
+      importStatus = 'CORTADA por crisis (0 MW)';
+    } else if (exportedMW > 0.5) {
+      importStatus = `Exportando ${exportedMW.toFixed(0)} MW sobrantes`;
+    } else {
+      importStatus = `En espera · solo compra si faltan MW (máx ${importCapMW} MW)`;
     }
   }
 
@@ -687,15 +1044,15 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
   // Grid stability dynamics
   if (coverage >= 0.995) {
     next.stability = Math.min(100, next.stability + 11 * dtHours);
-    if (next.stability >= 95 && !next.rationingEnabled && !next.activeCrisis) {
-      next.trust = Math.min(100, next.trust + 1.8 * dtHours);
+    if (next.stability >= 95 && !next.rationingEnabled && (!next.activeCrisis || next.activeCrisis.phase === 'warning')) {
+      next.trust = Math.min(100, next.trust + (hasMicrogrids ? 2.2 : 1.5) * dtHours);
     }
   } else {
     const deficitRatio = 1 - coverage;
-    next.stability = Math.max(0, next.stability - deficitRatio * 58 * dtHours);
+    next.stability = Math.max(0, next.stability - deficitRatio * 60 * dtHours);
   }
 
-  // Blackout penalty (hurts Trust + Cash + flags active crisis)
+  // Blackout penalty
   if (next.stability <= 0) {
     const isGraceDay = next.day === 1;
     const fine = isGraceDay ? 150 : diffMeta.blackoutFine;
@@ -704,7 +1061,7 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
     next.cash = Math.max(0, next.cash - fine);
     next.trust = Math.max(0, next.trust - trustLoss);
     next.stats.blackouts += 1;
-    if (next.activeCrisis) {
+    if (next.activeCrisis && next.activeCrisis.phase === 'active') {
       next.activeCrisis.hadBlackoutDuringCrisis = true;
     }
     pendingBlackoutEvent = true;
@@ -715,22 +1072,25 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
     });
   }
 
-  // Economics
+  // Economics (tight margins + real loan interest!)
   const rationingRevMult = next.rationingEnabled ? 0.55 : 1;
   const revenuePerHour = deliveredMW * spotPrice * rationingRevMult;
-  const exportRevPerHour = exportedMW * spotPrice * 0.4;
-  const importCostPerHour = importedMW * 42;
-  const carbonTaxPerHour = metrics.gasMW * 4.0;
+  const exportRevPerHour = exportedMW * spotPrice * 0.35;
+  const importCostPerHour = importedMW * importPrice + batteryGridBuyMW * spotPrice;
+  const carbonTaxPerHour = metrics.gasMW * 5.0;
   const totalSupplyMW = metrics.generationMW + importedMW;
-  const cleanRatio = totalSupplyMW > 0 ? metrics.cleanWeightedSum / totalSupplyMW : 1;
+  const cleanRatio = totalSupplyMW > 0 ? metrics.cleanWeightedSum / totalSupplyMW : 0;
   const subsidyPerHour =
-    cleanRatio >= 0.85
-      ? revenuePerHour * 0.2 * cleanRatio * (hasCarbonCredits ? 1.25 : 1)
+    totalSupplyMW > 0 && cleanRatio >= 0.85
+      ? revenuePerHour * 0.15 * cleanRatio * (hasCarbonCredits ? 1.35 : 1)
       : 0;
 
+  // Real debt service: 0.45%/h interest + $22/h principal amortization
+  let loanInterestPerHour = 0;
   let loanRepayPerHour = 0;
   if (next.loanDebt > 0) {
-    loanRepayPerHour = Math.min(18, next.loanDebt / dtHours);
+    loanInterestPerHour = next.loanDebt * 0.0045;
+    loanRepayPerHour = Math.min(22, next.loanDebt / dtHours);
     next.loanDebt = Math.max(0, next.loanDebt - loanRepayPerHour * dtHours);
   }
 
@@ -741,26 +1101,58 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
     metrics.upkeepPerHour -
     importCostPerHour -
     carbonTaxPerHour -
-    loanRepayPerHour;
+    loanRepayPerHour -
+    loanInterestPerHour;
 
   next.cash = Math.max(0, next.cash + netCashflowPerHour * dtHours);
 
   next.stats.totalRevenue += (revenuePerHour + exportRevPerHour) * dtHours;
   next.stats.totalSubsidies += subsidyPerHour * dtHours;
-  next.stats.totalUpkeep += (metrics.upkeepPerHour + importCostPerHour) * dtHours;
+  next.stats.totalUpkeep += (metrics.upkeepPerHour + importCostPerHour + loanInterestPerHour) * dtHours;
   next.stats.totalCarbonTax += carbonTaxPerHour * dtHours;
 
-  // Research Points
-  next.researchPoints += metrics.rpPerHour * dtHours;
+  // Time-based Research System!
+  // Research Labs (+ tiny 0.35/h baseline municipal R&D) feed activeResearchId over time.
+  // Banked researchPoints (from contracts/events) accelerate active research up to +12 RP/h!
+  let researchRatePerHour = 0;
+  if (next.activeResearchId) {
+    const activeNode = TECH_MAP[next.activeResearchId];
+    if (activeNode && !next.unlockedTechIds.includes(activeNode.id)) {
+      const baseRate = metrics.rpPerHour + 0.35;
+      const maxBankSpend = Math.min(next.researchPoints, 12 * dtHours);
+      const addedRP = baseRate * dtHours + maxBankSpend;
+      next.researchPoints = Math.max(0, next.researchPoints - maxBankSpend);
+      researchRatePerHour = baseRate + (maxBankSpend > 0 ? maxBankSpend / dtHours : 0);
 
-  // City progression + GUARANTEED dynamic urban expansion on every level-up!
-  if (next.stability >= 82 && next.cityLevel < 10) {
-    next.cityXP += (next.stability >= 94 ? 11 : 6.5) * dtHours;
+      const cur = (next.researchProgress[activeNode.id] ?? 0) + addedRP;
+      if (cur >= activeNode.costRP) {
+        next.researchProgress[activeNode.id] = activeNode.costRP;
+        next.unlockedTechIds.push(activeNode.id);
+        next.activeResearchId = null;
+        pendingNotifications.push({
+          title: `¡I+D Completada: ${activeNode.name}!`,
+          message: activeNode.effectLabel,
+          tone: 'success',
+        });
+      } else {
+        next.researchProgress[activeNode.id] = cur;
+      }
+    } else {
+      next.activeResearchId = null;
+    }
+  } else {
+    // No active project selected: labs accumulate slowly into reserve (at 50% efficiency so picking a project matters!)
+    next.researchPoints += metrics.rpPerHour * 0.5 * dtHours;
+  }
+
+  // UNBOUNDED City progression! (No cityLevel < 10 cap!)
+  if (next.stability >= 82) {
+    next.cityXP += (next.stability >= 94 ? 10 : 6) * dtHours;
     if (next.cityXP >= next.cityXPToNext) {
       next.cityXP -= next.cityXPToNext;
       next.cityLevel += 1;
       next.cityXPToNext = computeCityXPToNext(next.cityLevel);
-      const levelBonus = 400 + next.cityLevel * 180;
+      const levelBonus = 300 + next.cityLevel * 120;
       next.cash += levelBonus;
 
       const expanded = expandCityFootprint(next.grid, next.cityLevel);
@@ -768,14 +1160,14 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
       if (expanded.expandedCity) next.stats.cityTilesCount += 1;
 
       const expText = expanded.expandedIndustrial
-        ? ' ¡Nuevos distritos urbano e industrial — la demanda sube!'
+        ? ' Nuevos distritos urbano e industrial.'
         : expanded.expandedCity
-        ? ' ¡Nuevo distrito urbano construido — la demanda sube!'
-        : '';
+        ? ' Nuevo distrito urbano conectado.'
+        : ' Densidad y consumo urbano en aumento.';
 
       pendingNotifications.push({
-        title: `¡Expansión: Ciudad Nv. ${next.cityLevel}!`,
-        message: `Bono: +$${levelBonus}.${expText}`,
+        title: `Ciudad Nivel ${next.cityLevel}`,
+        message: `Bono +$${levelBonus}.${expText}`,
         tone: 'success',
       });
     }
@@ -862,7 +1254,7 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
     }
   }
 
-  // Check Game Over (Trust collapsed to 0%)
+  // Check Game Over (Trust collapsed to 0%) & Victory (City Lv 10 + 75% Trust)
   if (next.trust <= 0) {
     next.trust = 0;
     next.gameOver = true;
@@ -873,12 +1265,12 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
       message: 'La Confianza cayó al 0%. Has perdido el control de la red.',
       tone: 'danger',
     });
-  } else if (!next.victoryAchieved && next.cityLevel >= 8 && next.trust >= 75) {
+  } else if (!next.victoryAchieved && next.cityLevel >= 10 && next.trust >= 75) {
     next.victoryAchieved = true;
     next.speed = 0;
     pendingNotifications.push({
-      title: '¡Metrópoli Sostenible Alcanzada!',
-      message: 'Ciudad Nivel 8 con alta confianza. Puedes continuar en modo infinito.',
+      title: '¡Megaciudad Sostenible Alcanzada!',
+      message: 'Ciudad Nivel 10 con alta confianza. La demanda seguirá creciendo en Modo Infinito.',
       tone: 'success',
     });
   }
@@ -914,7 +1306,13 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
     fusionMW: metrics.fusionMW,
     importedMW,
     exportedMW,
+    curtailedMW,
     batteryDeltaMW,
+    batteryGridBuyMW,
+    batteryStatus,
+    importStatus,
+    importCapMW,
+    importPrice,
     deliveredMW,
     netMW,
     revenuePerHour,
@@ -924,10 +1322,12 @@ export function simulateTick(prev: GameState, dtHours: number): GameState {
     upkeepPerHour: metrics.upkeepPerHour,
     subsidyPerHour,
     loanRepayPerHour,
+    loanInterestPerHour,
     netCashflowPerHour,
     spotPrice,
     cleanRatio,
     rpPerHour: metrics.rpPerHour,
+    researchRatePerHour,
     maxChargeMW: metrics.maxChargeMW,
     maxDischargeMW: metrics.maxDischargeMW,
   };

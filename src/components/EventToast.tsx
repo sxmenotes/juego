@@ -9,7 +9,7 @@ export const EventToast: React.FC = () => {
   if (notifications.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed left-3 bottom-[252px] z-30 flex w-72 flex-col gap-2">
+    <div className="pointer-events-none fixed bottom-[184px] left-2 z-30 flex w-[calc(100vw-88px)] max-w-[280px] flex-col gap-1.5 sm:bottom-[252px] sm:left-3 sm:w-72 sm:gap-2">
       {notifications.map((n) => {
         const border =
           n.tone === 'success'

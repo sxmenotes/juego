@@ -13,9 +13,9 @@ export const EndgameModal: React.FC = () => {
   if (!isGameOver && !isVictory) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md animate-fade-in">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-md animate-fade-in sm:p-4">
       <div
-        className={`glass-panel-strong w-full max-w-md rounded-3xl border p-7 text-center shadow-2xl ${
+        className={`glass-panel-strong max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl border p-5 text-center shadow-2xl custom-scroll sm:p-7 ${
           isGameOver ? 'border-rose-500/50' : 'border-emerald-400/50'
         }`}
       >
@@ -35,7 +35,7 @@ export const EndgameModal: React.FC = () => {
         <p className="mt-1.5 text-sm text-slate-300">
           {isGameOver
             ? 'La Confianza Municipal cayó al 0% debido a apagones o racionamiento prolongado.'
-            : 'Alcanzaste Ciudad Nivel 8 manteniendo la confianza municipal por encima del 75%.'}
+            : 'Alcanzaste Ciudad Nivel 10 manteniendo la confianza municipal por encima del 75%. La demanda seguirá creciendo en Modo Infinito.'}
         </p>
 
         <div className="mt-5 grid grid-cols-2 gap-2.5 text-left font-mono-num text-xs">

@@ -15,7 +15,7 @@ import { WelcomeModal } from './components/WelcomeModal';
 
 export const App: React.FC = () => {
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#060b14] text-slate-100">
+    <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#060b14] text-slate-100">
       {/* Full-viewport Isometric 2.5D Canvas */}
       <GridCanvas />
 

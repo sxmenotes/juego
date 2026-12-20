@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, Trash2 } from 'lucide-react';
+import { Lock, Trash2, X } from 'lucide-react';
 import { BUILDING_ORDER, BUILDINGS } from '../data/buildings';
 import { TECH_MAP } from '../data/techTree';
 import { useGameStore } from '../store/useGameStore';
@@ -18,11 +18,14 @@ export const BuildDock: React.FC = () => {
     ? !unlockedTechIds.includes(hoveredDef.requiredTechId)
     : false;
 
+  const selectedDef =
+    selectedTool && selectedTool !== 'demolish' ? BUILDINGS[selectedTool] : null;
+
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-3 z-20 flex flex-col items-center px-3">
-      {/* Hover Popover */}
+    <div className="pointer-events-none fixed inset-x-0 bottom-2 z-20 flex flex-col items-center px-2 pb-[env(safe-area-inset-bottom)] sm:bottom-3 sm:px-3">
+      {/* Desktop Hover Popover */}
       {hoveredDef && (
-        <div className="glass-panel-strong mb-2 max-w-md animate-fade-in rounded-xl px-4 py-2.5 text-left">
+        <div className="glass-panel-strong mb-2 hidden max-w-md animate-fade-in rounded-xl px-4 py-2.5 text-left sm:block">
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-2">
               <span
@@ -56,8 +59,29 @@ export const BuildDock: React.FC = () => {
         </div>
       )}
 
+      {/* Mobile Selected Tool Compact Pill (replaces hover on touchscreens) */}
+      {selectedTool && (
+        <div className="pointer-events-auto glass-panel-strong mb-1.5 flex max-w-[calc(100vw-16px)] items-center gap-2 rounded-full px-3 py-1 text-[11px] sm:hidden">
+          <span className="truncate font-semibold text-cyan-200">
+            {selectedTool === 'demolish'
+              ? 'Toca una planta para demoler (+45%)'
+              : selectedDef
+              ? `${selectedDef.name}: ${selectedDef.synergyTip}`
+              : ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => selectTool(null)}
+            className="shrink-0 rounded-full p-0.5 text-slate-400 hover:text-white"
+            aria-label="Cancelar herramienta"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Dock Bar */}
-      <div className="pointer-events-auto glass-panel flex max-w-full items-center gap-1.5 overflow-x-auto rounded-2xl p-1.5 custom-scroll">
+      <div className="pointer-events-auto glass-panel flex max-w-full touch-pan-x items-center gap-1 overflow-x-auto rounded-2xl p-1 no-scrollbar sm:gap-1.5 sm:p-1.5">
         {BUILDING_ORDER.map((type) => {
           const def = BUILDINGS[type];
           const isSelected = selectedTool === type;
@@ -81,7 +105,7 @@ export const BuildDock: React.FC = () => {
               onMouseEnter={() => setHovered(type)}
               onMouseLeave={() => setHovered(null)}
               aria-disabled={isLocked}
-              className={`group relative flex min-w-[78px] flex-col items-center rounded-xl px-2.5 py-2 transition ${
+              className={`group relative flex min-w-[60px] shrink-0 flex-col items-center rounded-xl px-1.5 py-1.5 transition sm:min-w-[76px] sm:px-2.5 sm:py-2 ${
                 isSelected
                   ? 'bg-cyan-500/20 ring-2 ring-cyan-400 shadow-lg shadow-cyan-500/20'
                   : isLocked
@@ -89,60 +113,60 @@ export const BuildDock: React.FC = () => {
                   : 'hover:bg-slate-800/70'
               }`}
             >
-              <span className="absolute left-1.5 top-1 font-mono-num text-[9px] text-slate-500">
+              <span className="absolute left-1.5 top-1 hidden font-mono-num text-[9px] text-slate-500 sm:inline">
                 {def.hotkey}
               </span>
 
               {isLocked && (
-                <Lock className="absolute right-1.5 top-1.5 h-3 w-3 text-violet-400" />
+                <Lock className="absolute right-1 top-1 h-2.5 w-2.5 text-violet-400 sm:right-1.5 sm:top-1.5 sm:h-3 sm:w-3" />
               )}
 
               <div
-                className="flex h-8 w-8 items-center justify-center rounded-lg transition group-hover:scale-105"
+                className="flex h-7 w-7 items-center justify-center rounded-lg transition group-hover:scale-105 sm:h-8 sm:w-8"
                 style={{
                   backgroundColor: `${def.accentColor}20`,
                   color: def.accentColor,
                 }}
               >
-                <BuildingIcon type={type} className="h-4 w-4" />
+                <BuildingIcon type={type} className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </div>
 
-              <div className="mt-1 text-[11px] font-semibold text-slate-100">
+              <div className="mt-0.5 text-[10px] font-semibold text-slate-100 sm:mt-1 sm:text-[11px]">
                 {def.shortName}
               </div>
-              <div className="font-mono-num flex items-center gap-1 text-[10px]">
-                <span className={canAfford || isLocked ? 'text-slate-300' : 'text-rose-400 font-bold'}>
+              <div className="font-mono-num flex items-center gap-1 text-[9px] sm:text-[10px]">
+                <span className={canAfford || isLocked ? 'text-slate-300' : 'font-bold text-rose-400'}>
                   ${def.cost}
                 </span>
               </div>
-              <div className="font-mono-num text-[9px] font-medium text-cyan-400/90">
+              <div className="hidden font-mono-num text-[9px] font-medium text-cyan-400/90 sm:block">
                 {statText}
               </div>
             </button>
           );
         })}
 
-        <div className="mx-1 h-12 w-px bg-slate-700/60" />
+        <div className="mx-0.5 h-10 w-px shrink-0 bg-slate-700/60 sm:mx-1 sm:h-12" />
 
         {/* Demolish tool */}
         <button
           type="button"
           onClick={() => selectTool('demolish')}
-          title="Demoler edificio (D) — Recupera 50%"
-          className={`relative flex min-w-[68px] flex-col items-center justify-center rounded-xl px-2.5 py-2 transition ${
+          title="Demoler edificio (D) — Recupera 45%"
+          className={`relative flex min-w-[56px] shrink-0 flex-col items-center justify-center rounded-xl px-1.5 py-1.5 transition sm:min-w-[66px] sm:px-2.5 sm:py-2 ${
             selectedTool === 'demolish'
               ? 'bg-rose-500/25 ring-2 ring-rose-400 text-rose-300'
               : 'text-slate-400 hover:bg-rose-500/10 hover:text-rose-300'
           }`}
         >
-          <span className="absolute left-1.5 top-1 font-mono-num text-[9px] text-slate-500">
+          <span className="absolute left-1.5 top-1 hidden font-mono-num text-[9px] text-slate-500 sm:inline">
             D
           </span>
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-500/15 text-rose-400">
-            <Trash2 className="h-4 w-4" />
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-rose-500/15 text-rose-400 sm:h-8 sm:w-8">
+            <Trash2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
           </div>
-          <div className="mt-1 text-[11px] font-semibold">Demoler</div>
-          <div className="text-[9px] text-slate-400">+50% reint.</div>
+          <div className="mt-0.5 text-[10px] font-semibold sm:mt-1 sm:text-[11px]">Demoler</div>
+          <div className="hidden text-[9px] text-slate-400 sm:block">+45% reint.</div>
         </button>
       </div>
     </div>

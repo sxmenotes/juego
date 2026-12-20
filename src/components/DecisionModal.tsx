@@ -26,8 +26,8 @@ export const DecisionModal: React.FC = () => {
       : 'Decisión Ejecutiva';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm animate-fade-in">
-      <div className="glass-panel-strong w-full max-w-md rounded-2xl border border-cyan-400/35 p-6 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-sm animate-fade-in sm:p-4">
+      <div className="glass-panel-strong max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-cyan-400/35 p-5 shadow-2xl custom-scroll sm:p-6">
         <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300">
           {badgeIcon}
           <span>{badgeText}</span>

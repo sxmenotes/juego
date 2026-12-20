@@ -5,7 +5,9 @@ import { useGameStore } from '../store/useGameStore';
 export const MissionBanner: React.FC = () => {
   const missions = useGameStore((s) => s.game.missions);
   const claimMission = useGameStore((s) => s.claimMission);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768
+  );
 
   const current = missions.find((m) => !m.claimed);
   const completedCount = missions.filter((m) => m.claimed).length;
@@ -13,7 +15,7 @@ export const MissionBanner: React.FC = () => {
   if (!current) return null;
 
   return (
-    <div className="pointer-events-auto fixed left-3 top-20 z-20 w-64 animate-slide-in-up">
+    <div className="pointer-events-auto fixed left-2 top-[102px] z-20 w-56 animate-slide-in-up sm:left-3 sm:w-64 lg:top-20">
       <div className="glass-panel overflow-hidden rounded-xl border-cyan-500/20">
         <button
           type="button"

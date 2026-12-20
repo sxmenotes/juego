@@ -1,6 +1,6 @@
 import { GameState, GRID_SIZE } from '../types/game';
 
-const SAVE_KEY = 'helios_grid_save_v1';
+const SAVE_KEY = 'helios_grid_save_v4';
 
 export function hasSavedGame(): boolean {
   try {
@@ -20,14 +20,14 @@ export function serializeState(state: GameState): string {
 }
 
 /**
- * Parses v1, v2, or v3 saved JSON and migrates missing fields cleanly.
+ * Parses v4 saved JSON cleanly (rejects incompatible legacy 10x10 grids so players start fresh on the 16x16 map).
  */
 export function parseSavedState(raw: string): GameState | null {
   try {
     const parsed = JSON.parse(raw) as Partial<GameState>;
     if (
       !parsed ||
-      (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) ||
+      parsed.version !== 4 ||
       !Array.isArray(parsed.grid) ||
       parsed.grid.length !== GRID_SIZE ||
       typeof parsed.cash !== 'number' ||
@@ -37,83 +37,13 @@ export function parseSavedState(raw: string): GameState | null {
       return null;
     }
 
-    const migratedContracts = Array.isArray(parsed.contracts)
-      ? parsed.contracts.map((c) => ({
-          ...c,
-          kind: c.kind ?? ('stability_load' as const),
-          extraDemandMW: c.extraDemandMW ?? 0,
-        }))
-      : [];
-
     return {
       ...parsed,
-      version: 3,
-      difficulty: parsed.difficulty ?? 'challenge',
-      trust: typeof parsed.trust === 'number' ? parsed.trust : 100,
-      rationingEnabled: parsed.rationingEnabled ?? false,
-      overdriveHoursLeft: parsed.overdriveHoursLeft ?? 0,
-      overdriveCooldownHours: parsed.overdriveCooldownHours ?? 0,
-      activeCrisis: parsed.activeCrisis ?? null,
-      crisisCooldownHours:
-        typeof parsed.crisisCooldownHours === 'number' ? parsed.crisisCooldownHours : 14,
-      gameOver: parsed.gameOver ?? false,
-      victoryAchieved: parsed.victoryAchieved ?? false,
-      victoryDismissed: parsed.victoryDismissed ?? false,
-      nextWeather2: parsed.nextWeather2 ?? 'cloudy',
-      batteryMode: parsed.batteryMode ?? 'auto',
-      autoImportEnabled: parsed.autoImportEnabled ?? true,
-      activeBuffs: Array.isArray(parsed.activeBuffs) ? parsed.activeBuffs : [],
-      activeEvent: parsed.activeEvent ?? null,
-      eventCooldownHours:
-        typeof parsed.eventCooldownHours === 'number' ? parsed.eventCooldownHours : 18,
-      contracts: migratedContracts,
-      lastTickStats: {
-        demandMW: 16,
-        contractDemandMW: 0,
-        generationMW: 16,
-        solarMW: 16,
-        windMW: 0,
-        gasMW: 0,
-        hydroMW: 0,
-        geoMW: 0,
-        fusionMW: 0,
-        importedMW: 0,
-        exportedMW: 0,
-        batteryDeltaMW: 0,
-        deliveredMW: 16,
-        netMW: 0,
-        revenuePerHour: 0,
-        exportRevPerHour: 0,
-        importCostPerHour: 0,
-        carbonTaxPerHour: 0,
-        upkeepPerHour: 0,
-        subsidyPerHour: 0,
-        loanRepayPerHour: 0,
-        netCashflowPerHour: 0,
-        spotPrice: 14,
-        cleanRatio: 1,
-        rpPerHour: 0,
-        maxChargeMW: 0,
-        maxDischargeMW: 0,
-        ...(parsed.lastTickStats ?? {}),
-      },
-      stats: {
-        totalRevenue: 0,
-        totalUpkeep: 0,
-        totalSubsidies: 0,
-        totalCarbonTax: 0,
-        blackouts: 0,
-        buildingsBuilt: 1,
-        contractsCompleted: 0,
-        eventsResolved: 0,
-        peakDemandMW: 18,
-        crisesSurvived: 0,
-        cityTilesCount: 4,
-        ...(parsed.stats ?? {}),
-      },
-      telemetry: Array.isArray(parsed.telemetry)
-        ? parsed.telemetry.map((t) => ({ ...t, spotPrice: t.spotPrice ?? 14 }))
-        : [],
+      activeResearchId: parsed.activeResearchId ?? null,
+      researchProgress: parsed.researchProgress ?? {},
+      researchPaid: Array.isArray(parsed.researchPaid) ? parsed.researchPaid : [],
+      parcelsBought: typeof parsed.parcelsBought === 'number' ? parsed.parcelsBought : 0,
+      demandGrowthMult: typeof parsed.demandGrowthMult === 'number' ? parsed.demandGrowthMult : 1,
       pendingNotifications: [],
       pendingBlackoutEvent: false,
     } as GameState;

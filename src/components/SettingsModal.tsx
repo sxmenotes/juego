@@ -1,10 +1,12 @@
 import React, { useRef } from 'react';
-import { Download, RotateCcw, Save, Upload, X } from 'lucide-react';
+import { Download, RotateCcw, Save, Upload, Volume2, VolumeX, X } from 'lucide-react';
 import { useGameStore } from '../store/useGameStore';
 
 export const SettingsModal: React.FC = () => {
   const showSettings = useGameStore((s) => s.showSettings);
+  const soundMuted = useGameStore((s) => s.soundMuted);
   const setShowSettings = useGameStore((s) => s.setShowSettings);
+  const toggleMute = useGameStore((s) => s.toggleMute);
   const saveGame = useGameStore((s) => s.saveGame);
   const exportSave = useGameStore((s) => s.exportSave);
   const importSave = useGameStore((s) => s.importSave);
@@ -27,8 +29,8 @@ export const SettingsModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm animate-fade-in">
-      <div className="glass-panel-strong w-full max-w-sm rounded-2xl p-5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm animate-fade-in sm:p-4">
+      <div className="glass-panel-strong max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl p-5 custom-scroll">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-base font-bold text-slate-100">
             Ajustes y Guardado
@@ -47,6 +49,15 @@ export const SettingsModal: React.FC = () => {
         </p>
 
         <div className="mt-4 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={toggleMute}
+            className="flex items-center justify-center gap-2 rounded-xl bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-200 ring-1 ring-slate-700 transition hover:bg-slate-700"
+          >
+            {soundMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            {soundMuted ? 'Sonido: Silenciado' : 'Sonido: Activado'}
+          </button>
+
           <button
             type="button"
             onClick={() => {

@@ -1,13 +1,15 @@
 import React, { useEffect, useRef } from 'react';
 import { Crosshair, Minus, Plus } from 'lucide-react';
 import { BUILDING_ORDER, WEATHERS } from '../data/buildings';
-import { canBuildOnTile, getSolarCurve } from '../engine/simulation';
+import { canBuildOnTile, canBuyParcel, getSolarCurve } from '../engine/simulation';
 import { getTileSynergies } from '../engine/synergies';
 import { useGameStore } from '../store/useGameStore';
-import { GRID_SIZE, GridCoord } from '../types/game';
+import { GRID_SIZE, GridCoord, PARCEL_SIZE } from '../types/game';
 import { drawBuilding, drawTerrainTile } from './drawBuildings';
 import {
+  drawCrisisAreaOverlay,
   drawFloatingTexts,
+  drawParcelHoverOverlay,
   drawPowerLines,
   drawSkyBackdrop,
   drawSynergyBadge,
@@ -31,17 +33,24 @@ export const GridCanvas: React.FC = () => {
     zoom: 1.0,
     isDragging: false,
     dragMoved: false,
+    startX: 0,
+    startY: 0,
     lastMouseX: 0,
     lastMouseY: 0,
+    pinchStartDist: 0,
+    pinchStartZoom: 1.0,
+    wasPinching: false,
   });
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const hoverRef = useRef<GridCoord | null>(null);
   const sizeRef = useRef({ w: window.innerWidth, h: window.innerHeight });
 
   const computeOrigin = () => {
     const { w, h } = sizeRef.current;
     const cam = cameraRef.current;
+    const isMobile = w < 640;
     const originX = w / 2 + cam.panX;
-    const originY = h / 2 - (GRID_SIZE * HALF_H * cam.zoom) + 28 + cam.panY;
+    const originY = h / 2 - GRID_SIZE * HALF_H * cam.zoom + (isMobile ? 42 : 28) + cam.panY;
     return { originX, originY };
   };
 
@@ -49,14 +58,15 @@ export const GridCanvas: React.FC = () => {
     cameraRef.current.panX = 0;
     cameraRef.current.panY = 0;
     const { w, h } = sizeRef.current;
-    // Ensure the full 10x10 isometric diamond (width ~920px, height ~490px) fits comfortably
-    const fitW = (w - 48) / 960;
-    const fitH = (h - 240) / 520;
-    cameraRef.current.zoom = Math.max(0.62, Math.min(1.08, Math.min(fitW, fitH)));
+    const isMobile = w < 640;
+    // Frame the starting owned 8x8 cleanly on both desktop and narrow portrait phones
+    const fitW = (w - (isMobile ? 16 : 48)) / (isMobile ? 760 : 1180);
+    const fitH = (h - (isMobile ? 250 : 220)) / 640;
+    cameraRef.current.zoom = Math.max(0.45, Math.min(0.95, Math.min(fitW, fitH)));
   };
 
   const adjustZoom = (delta: number) => {
-    cameraRef.current.zoom = Math.max(0.6, Math.min(1.6, cameraRef.current.zoom + delta));
+    cameraRef.current.zoom = Math.max(0.38, Math.min(1.5, cameraRef.current.zoom + delta));
   };
 
   // Keyboard shortcuts
@@ -230,13 +240,24 @@ export const GridCanvas: React.FC = () => {
         }
       }
 
-      // 3. Flowing neon power lines to City Core
+      // 3. Localized crisis area overlay + Flowing neon power lines
+      drawCrisisAreaOverlay(ctx, game.activeCrisis, game.grid, originX, originY, zoom, timeSec);
+
       const isDeficit =
         game.lastTickStats.netMW < 0 && game.lastTickStats.batteryDeltaMW >= -0.2;
       drawPowerLines(ctx, game.grid, originX, originY, zoom, timeSec, isDeficit);
 
-      // 4. Synergy links & preview badge
-      if (hover && selectedTool && selectedTool !== 'demolish' && previewSynergy) {
+      // 4. Hovering unowned parcel -> show 4x4 purchase overlay; otherwise show synergy links & preview badge
+      const hoverTile = hover ? game.grid[hover.y]?.[hover.x] : null;
+      if (hover && hoverTile && !hoverTile.owned) {
+        const px = Math.floor(hover.x / PARCEL_SIZE);
+        const py = Math.floor(hover.y / PARCEL_SIZE);
+        const pCheck = canBuyParcel(game, px, py);
+        const label = pCheck.ok
+          ? `Comprar parcela 4×4 ($${pCheck.cost})`
+          : pCheck.reason ?? `Parcela ($${pCheck.cost})`;
+        drawParcelHoverOverlay(ctx, px, py, game.grid, originX, originY, zoom, label, pCheck.ok);
+      } else if (hover && selectedTool && selectedTool !== 'demolish' && previewSynergy) {
         drawSynergyLinks(
           ctx,
           hover,
@@ -267,12 +288,13 @@ export const GridCanvas: React.FC = () => {
       // 5. Weather overlay
       drawWeatherOverlay(ctx, w, h, game.weather, timeSec);
 
-      // 5b. Subtle crimson crisis vignette when an active Grid Crisis is underway
+      // 5b. Subtle crisis vignette (amber during warning, crimson during active impact)
       if (game.activeCrisis) {
-        const pulse = 0.14 + 0.08 * Math.sin(timeSec * 3.5);
+        const isWarn = game.activeCrisis.phase === 'warning';
+        const pulse = (isWarn ? 0.08 : 0.14) + 0.06 * Math.sin(timeSec * 3.5);
         const vig = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.72);
-        vig.addColorStop(0, 'rgba(225, 29, 72, 0)');
-        vig.addColorStop(1, `rgba(225, 29, 72, ${pulse})`);
+        vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        vig.addColorStop(1, isWarn ? `rgba(245, 158, 11, ${pulse})` : `rgba(225, 29, 72, ${pulse})`);
         ctx.fillStyle = vig;
         ctx.fillRect(0, 0, w, h);
       }
@@ -314,33 +336,90 @@ export const GridCanvas: React.FC = () => {
     return flat;
   };
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    cameraRef.current.isDragging = true;
-    cameraRef.current.dragMoved = false;
-    cameraRef.current.lastMouseX = e.clientX;
-    cameraRef.current.lastMouseY = e.clientY;
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pointers = activePointersRef.current;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const cam = cameraRef.current;
+    if (pointers.size === 1) {
+      cam.isDragging = true;
+      cam.dragMoved = false;
+      cam.wasPinching = false;
+      cam.startX = e.clientX;
+      cam.startY = e.clientY;
+      cam.lastMouseX = e.clientX;
+      cam.lastMouseY = e.clientY;
+    } else if (pointers.size === 2) {
+      // Begin 2-finger pinch-to-zoom
+      const pts = Array.from(pointers.values());
+      cam.pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      cam.pinchStartZoom = cam.zoom;
+      cam.wasPinching = true;
+      cam.dragMoved = true;
+      hoverRef.current = null;
+    }
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pointers = activePointersRef.current;
     const cam = cameraRef.current;
-    if (cam.isDragging) {
+
+    if (pointers.has(e.pointerId)) {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (pointers.size === 2) {
+      const pts = Array.from(pointers.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (cam.pinchStartDist > 10) {
+        const nextZoom = cam.pinchStartZoom * (dist / cam.pinchStartDist);
+        cam.zoom = Math.max(0.38, Math.min(1.5, nextZoom));
+      }
+      return;
+    }
+
+    if (cam.isDragging && pointers.size === 1) {
       const dx = e.clientX - cam.lastMouseX;
       const dy = e.clientY - cam.lastMouseY;
-      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) cam.dragMoved = true;
-      cam.panX += dx;
-      cam.panY += dy;
+      const totalMove = Math.hypot(e.clientX - cam.startX, e.clientY - cam.startY);
+      const dragThreshold = e.pointerType === 'touch' ? 9 : 4;
+      if (totalMove > dragThreshold) cam.dragMoved = true;
+      if (cam.dragMoved) {
+        cam.panX += dx;
+        cam.panY += dy;
+      }
       cam.lastMouseX = e.clientX;
       cam.lastMouseY = e.clientY;
     }
-    hoverRef.current = pickTileAt(e.clientX, e.clientY);
+
+    // Only show hover preview for mouse/pen pointers (touch taps immediately)
+    if (e.pointerType !== 'touch') {
+      hoverRef.current = pickTileAt(e.clientX, e.clientY);
+    }
   };
 
-  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pointers = activePointersRef.current;
+    pointers.delete(e.pointerId);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
     const cam = cameraRef.current;
-    const wasDrag = cam.dragMoved;
+    if (pointers.size > 0) {
+      // Transitioning from 2 fingers back to 1 finger
+      const remaining = Array.from(pointers.values())[0];
+      cam.lastMouseX = remaining.x;
+      cam.lastMouseY = remaining.y;
+      return;
+    }
+
+    const wasDragOrPinch = cam.dragMoved || cam.wasPinching;
     cam.isDragging = false;
     cam.dragMoved = false;
-    if (wasDrag) return;
+    cam.wasPinching = false;
+    if (wasDragOrPinch) return;
 
     const coord = pickTileAt(e.clientX, e.clientY);
     if (!coord) {
@@ -350,13 +429,21 @@ export const GridCanvas: React.FC = () => {
 
     const store = useGameStore.getState();
     const { selectedTool, game } = store;
+    const clickedTile = game.grid[coord.y]?.[coord.x];
+
+    // Clicking/tapping an unowned outer parcel buys it directly!
+    if (clickedTile && !clickedTile.owned) {
+      const px = Math.floor(coord.x / PARCEL_SIZE);
+      const py = Math.floor(coord.y / PARCEL_SIZE);
+      store.buyParcel(px, py);
+      return;
+    }
 
     if (selectedTool === 'demolish') {
       store.demolishTile(coord.x, coord.y);
     } else if (selectedTool) {
       const tile = game.grid[coord.y]?.[coord.x];
       if (tile?.building) {
-        // Clicking an existing building inspects it
         store.selectTile(coord);
       } else {
         store.buildOnTile(coord.x, coord.y);
@@ -367,8 +454,13 @@ export const GridCanvas: React.FC = () => {
     }
   };
 
-  const handleMouseLeave = () => {
-    cameraRef.current.isDragging = false;
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size === 0) {
+      cameraRef.current.isDragging = false;
+      cameraRef.current.dragMoved = false;
+      cameraRef.current.wasPinching = false;
+    }
     hoverRef.current = null;
   };
 
@@ -382,16 +474,19 @@ export const GridCanvas: React.FC = () => {
     <div className="relative h-full w-full overflow-hidden">
       <canvas
         ref={canvasRef}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseLeave}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onPointerLeave={() => {
+          if (activePointersRef.current.size === 0) hoverRef.current = null;
+        }}
         onWheel={handleWheel}
-        className="block h-full w-full cursor-grab active:cursor-grabbing"
+        className="block h-full w-full touch-none cursor-grab active:cursor-grabbing"
       />
 
-      {/* Compact camera controls (clear above BuildDock on all viewports) */}
-      <div className="pointer-events-auto absolute bottom-[132px] right-4 z-10 flex flex-col gap-1.5">
+      {/* Compact camera controls (clear above BuildDock on mobile & desktop) */}
+      <div className="pointer-events-auto absolute bottom-[102px] right-2.5 z-10 flex flex-col gap-1.5 sm:bottom-[132px] sm:right-4">
         <button
           type="button"
           onClick={() => adjustZoom(0.14)}

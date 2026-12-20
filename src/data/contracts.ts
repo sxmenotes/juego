@@ -93,14 +93,14 @@ function pick<T>(arr: T[]): T {
 
 export function createContract(difficulty: 'easy' | 'medium' | 'hard', cityLevel: number): Contract {
   const tpl = pick(TEMPLATES[difficulty]);
-  const baseMW = 16 + cityLevel * 12;
-  const diffRewardMult = difficulty === 'easy' ? 1 : difficulty === 'medium' ? 1.85 : 3.0;
-  const rewardCash = Math.round(((600 + cityLevel * 300) * diffRewardMult) / 50) * 50;
+  const baseMW = 16 + cityLevel * 14;
+  const diffRewardMult = difficulty === 'easy' ? 1 : difficulty === 'medium' ? 1.75 : 2.8;
+  const rewardCash = Math.round(((450 + cityLevel * 240) * diffRewardMult) / 50) * 50;
   const rewardRP =
-    difficulty === 'easy' ? 8 + cityLevel : difficulty === 'medium' ? 15 + cityLevel * 2 : 26 + cityLevel * 3;
-  const penaltyCash = Math.round((rewardCash * 0.28) / 50) * 50;
+    difficulty === 'easy' ? 7 + cityLevel : difficulty === 'medium' ? 14 + cityLevel * 2 : 24 + cityLevel * 3;
+  const penaltyCash = Math.round((rewardCash * 0.35) / 50) * 50;
   const extraDemandMW = tpl.extraDemandFactor > 0 ? Math.round(baseMW * tpl.extraDemandFactor) : 0;
-  const targetMWh = tpl.targetMWhBase ? Math.round(tpl.targetMWhBase + (cityLevel - 1) * 20) : undefined;
+  const targetMWh = tpl.targetMWhBase ? Math.round(tpl.targetMWhBase + (cityLevel - 1) * 22) : undefined;
 
   return {
     id: `contract-${contractCounter++}-${Date.now().toString(36)}`,
