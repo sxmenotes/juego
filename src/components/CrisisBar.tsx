@@ -6,7 +6,6 @@ import { useGameStore } from '../store/useGameStore';
 export const CrisisBar: React.FC = () => {
   const crisis = useGameStore((s) => s.game.activeCrisis);
   const cash = useGameStore((s) => s.game.cash);
-  const unlockedTechIds = useGameStore((s) => s.game.unlockedTechIds);
   const payCrisisRepair = useGameStore((s) => s.payCrisisRepair);
 
   if (!crisis) return null;
@@ -14,8 +13,7 @@ export const CrisisBar: React.FC = () => {
   const isWarning = crisis.phase === 'warning';
   const intensity = getCrisisIntensity(crisis);
   const intensityPct = Math.round(intensity * 100);
-  const discount = unlockedTechIds.includes('cyber_firewall') ? 0.65 : 1;
-  const repairCost = crisis.repairCost ? Math.round(crisis.repairCost * discount) : undefined;
+  const repairCost = crisis.repairCost;
 
   const mods: string[] = [];
   if (crisis.demandMult) mods.push(`Dem. +${Math.round((crisis.demandMult - 1) * 100)}%`);
@@ -24,8 +22,7 @@ export const CrisisBar: React.FC = () => {
   if (crisis.hydroMult !== undefined) mods.push(`Hidro ${Math.round(crisis.hydroMult * 100)}%`);
   if (crisis.genMult !== undefined) mods.push(`Gen. -${Math.round((1 - crisis.genMult) * 100)}%`);
   if (crisis.upkeepMult) mods.push(`Mant. ×${crisis.upkeepMult}`);
-  if (crisis.importCapMW !== undefined) mods.push(`Interc. máx ${crisis.importCapMW} MW`);
-  if (crisis.batteryLock) mods.push('Baterías bloqueadas');
+  if (crisis.importCapMW !== undefined) mods.push(`Respaldo ${crisis.importCapMW} MW`);
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-[102px] z-25 flex justify-center px-2 animate-slide-in-up sm:px-3 lg:top-[74px]">
@@ -51,7 +48,7 @@ export const CrisisBar: React.FC = () => {
                   : 'bg-rose-500/30 text-rose-100'
               }`}
             >
-              {isWarning ? `Aviso · llega en ${crisis.warningHoursLeft.toFixed(1)}h` : `En curso · ${crisis.hoursLeft.toFixed(1)}h (${intensityPct}%)`}
+              {isWarning ? `Aviso · en ${crisis.warningHoursLeft.toFixed(1)}h` : `Activo · ${crisis.hoursLeft.toFixed(1)}h (${intensityPct}%)`}
             </span>
             <span className="font-display text-xs font-bold uppercase tracking-wider text-slate-50">
               {crisis.title}
@@ -83,7 +80,7 @@ export const CrisisBar: React.FC = () => {
             className="flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow-md transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Wrench className="h-3.5 w-3.5" />
-            Mitigar (${repairCost})
+            Resolver (${repairCost})
           </button>
         )}
       </div>

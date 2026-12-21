@@ -125,10 +125,11 @@ export const TopBar: React.FC = () => {
           </div>
 
           <div className="flex flex-col leading-tight whitespace-nowrap">
-            <div className="font-mono-num text-xs font-bold text-slate-100 sm:text-sm">
+            <div data-testid="topbar-cash" className="font-mono-num text-xs font-bold text-slate-100 sm:text-sm">
               {formatMoney(Math.floor(game.cash))}
             </div>
             <div
+              data-testid="topbar-cashflow"
               className={`font-mono-num text-[10px] font-semibold sm:text-[11px] ${
                 netCash >= 0 ? 'text-emerald-400' : 'text-rose-400'
               }`}
@@ -152,6 +153,7 @@ export const TopBar: React.FC = () => {
                 <span className="text-slate-500">/</span>
                 <span className="text-amber-300">{stats.demandMW.toFixed(0)} MW</span>
                 <span
+                  data-testid="topbar-netmw"
                   className={`ml-0.5 rounded px-1 py-0.5 text-[10px] font-bold ${
                     roundedNetMW >= 0
                       ? 'bg-emerald-500/15 text-emerald-300'
@@ -215,7 +217,7 @@ export const TopBar: React.FC = () => {
             <div className="w-[58px] leading-tight">
               <div className="flex items-center justify-between text-[9px] uppercase tracking-wider text-slate-400">
                 <span>Red</span>
-                <span className={`font-mono-num font-bold ${stabColor}`}>
+                <span data-testid="topbar-stability" className={`font-mono-num font-bold ${stabColor}`}>
                   {Math.round(game.stability)}%
                 </span>
               </div>
@@ -236,7 +238,7 @@ export const TopBar: React.FC = () => {
             <div className="w-[62px] leading-tight">
               <div className="flex items-center justify-between text-[9px] uppercase tracking-wider text-slate-400">
                 <span>Conf.</span>
-                <span className={`font-mono-num font-bold ${trustColor}`}>
+                <span data-testid="topbar-trust" className={`font-mono-num font-bold ${trustColor}`}>
                   {Math.round(game.trust)}%
                 </span>
               </div>
@@ -261,7 +263,7 @@ export const TopBar: React.FC = () => {
                     PAUSA
                   </span>
                 )}
-                <span>Día {game.day} · {formatClock(game.hourOfDay)}</span>
+                <span data-testid="topbar-clock">Día {game.day} · {formatClock(game.hourOfDay)}</span>
               </div>
               <div className="flex cursor-help items-center justify-end gap-1 text-[10px] text-slate-400">
                 <span style={{ color: weatherMeta.color }} className="flex items-center gap-0.5 font-medium">
@@ -317,6 +319,7 @@ export const TopBar: React.FC = () => {
                   <button
                     key={spd}
                     type="button"
+                    data-testid={`speed-${spd}`}
                     onClick={() => setSpeed(spd)}
                     title={spd === 0 ? 'Pausa (Espacio)' : `Velocidad ${spd}x`}
                     className={`flex h-6 min-w-[26px] items-center justify-center rounded-md px-1 text-[11px] font-bold transition ${
@@ -345,6 +348,7 @@ export const TopBar: React.FC = () => {
           {/* Mobile compact speed button (< md) */}
           <button
             type="button"
+            data-testid="mobile-speed-btn"
             onClick={cycleMobileSpeed}
             title="Cambiar velocidad"
             className={`glass-panel flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-bold md:hidden ${
@@ -370,6 +374,7 @@ export const TopBar: React.FC = () => {
           <div className="glass-panel flex items-center gap-0.5 rounded-xl p-1 sm:gap-1">
             <button
               type="button"
+              data-testid="drawer-contracts-btn"
               onClick={() => setActiveDrawer('contracts')}
               title="Contratos"
               className={`relative flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition sm:h-auto sm:py-1.5 ${
@@ -387,6 +392,7 @@ export const TopBar: React.FC = () => {
 
             <button
               type="button"
+              data-testid="drawer-tech-btn"
               onClick={() => setActiveDrawer('tech')}
               title={activeTech ? `Investigando: ${activeTech.name} (${activeTechPct}%)` : 'Investigación (I+D)'}
               className={`flex h-7 items-center gap-1 rounded-lg px-1.5 text-xs font-semibold transition sm:h-auto sm:px-2 sm:py-1.5 ${
@@ -403,6 +409,7 @@ export const TopBar: React.FC = () => {
 
             <button
               type="button"
+              data-testid="drawer-finance-btn"
               onClick={() => setActiveDrawer('finance')}
               title="Finanzas y Telemetría"
               className={`relative flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition sm:h-auto sm:py-1.5 ${

@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
 import { Lock, Trash2, X } from 'lucide-react';
-import { BUILDING_ORDER, BUILDINGS } from '../data/buildings';
+import {
+  BUILDING_ORDER,
+  BUILDINGS,
+  getBuildCostForLevel,
+  getLevelOutputMult,
+  getLevelUpkeep,
+  getResearchedBuildingLevel,
+  getSubstationBonusForLevel,
+} from '../data/buildings';
 import { TECH_MAP } from '../data/techTree';
 import { useGameStore } from '../store/useGameStore';
 import { BuildingType } from '../types/game';
@@ -11,15 +19,23 @@ export const BuildDock: React.FC = () => {
   const unlockedTechIds = useGameStore((s) => s.game.unlockedTechIds);
   const selectedTool = useGameStore((s) => s.selectedTool);
   const selectTool = useGameStore((s) => s.selectTool);
+  const focusTechInDrawer = useGameStore((s) => s.focusTechInDrawer);
   const [hovered, setHovered] = useState<BuildingType | null>(null);
 
   const hoveredDef = hovered ? BUILDINGS[hovered] : null;
+  const hoveredLvl = hovered ? getResearchedBuildingLevel(hovered, unlockedTechIds) : 1;
+  const hoveredCost = hovered ? getBuildCostForLevel(hovered, hoveredLvl) : 0;
+  const hoveredUpkeep = hovered ? getLevelUpkeep(hovered, hoveredLvl) : 0;
   const hoveredLocked = hoveredDef?.requiredTechId
     ? !unlockedTechIds.includes(hoveredDef.requiredTechId)
     : false;
 
   const selectedDef =
     selectedTool && selectedTool !== 'demolish' ? BUILDINGS[selectedTool] : null;
+  const selectedLvl =
+    selectedTool && selectedTool !== 'demolish'
+      ? getResearchedBuildingLevel(selectedTool, unlockedTechIds)
+      : 1;
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-2 z-20 flex flex-col items-center px-2 pb-[env(safe-area-inset-bottom)] sm:bottom-3 sm:px-3">
@@ -38,35 +54,42 @@ export const BuildDock: React.FC = () => {
                 <BuildingIcon type={hoveredDef.type} className="h-3.5 w-3.5" />
               </span>
               <span className="font-display text-sm font-bold text-slate-100">
-                {hoveredDef.name}
+                {hoveredDef.name}{' '}
+                {!hoveredLocked && (
+                  <span className="ml-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                    Nv. {hoveredLvl}
+                  </span>
+                )}
               </span>
             </div>
             <span className="font-mono-num text-xs font-bold text-amber-300">
-              ${hoveredDef.cost} · ${hoveredDef.upkeepPerHour}/h
+              ${hoveredCost} · ${hoveredUpkeep}/h
             </span>
           </div>
           <p className="mt-1 text-[11px] leading-snug text-slate-300">
             {hoveredDef.description}
           </p>
-          <div className="mt-1.5 flex items-center justify-between text-[10px]">
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px]">
             <span className="font-medium text-cyan-300">{hoveredDef.synergyTip}</span>
-            {hoveredLocked && hoveredDef.requiredTechId && (
+            {hoveredLocked && hoveredDef.requiredTechId ? (
               <span className="font-semibold text-violet-300">
-                Requiere: {TECH_MAP[hoveredDef.requiredTechId]?.name}
+                Clic para ver en Árbol I+D: {TECH_MAP[hoveredDef.requiredTechId]?.name}
               </span>
+            ) : (
+              <span className="text-slate-400">Construir encima reemplaza</span>
             )}
           </div>
         </div>
       )}
 
-      {/* Mobile Selected Tool Compact Pill (replaces hover on touchscreens) */}
+      {/* Mobile Selected Tool Compact Pill */}
       {selectedTool && (
         <div className="pointer-events-auto glass-panel-strong mb-1.5 flex max-w-[calc(100vw-16px)] items-center gap-2 rounded-full px-3 py-1 text-[11px] sm:hidden">
           <span className="truncate font-semibold text-cyan-200">
             {selectedTool === 'demolish'
               ? 'Toca una planta para demoler (+45%)'
               : selectedDef
-              ? `${selectedDef.name}: ${selectedDef.synergyTip}`
+              ? `${selectedDef.shortName} Nv.${selectedLvl}: ${selectedDef.synergyTip}`
               : ''}
           </span>
           <button
@@ -86,22 +109,32 @@ export const BuildDock: React.FC = () => {
           const def = BUILDINGS[type];
           const isSelected = selectedTool === type;
           const isLocked = Boolean(def.requiredTechId && !unlockedTechIds.includes(def.requiredTechId));
-          const canAfford = cash >= def.cost;
+          const lvl = getResearchedBuildingLevel(type, unlockedTechIds);
+          const cost = getBuildCostForLevel(type, lvl);
+          const mult = getLevelOutputMult(lvl);
+          const canAfford = cash >= cost;
 
           const statText =
             def.baseOutputMW > 0
-              ? `${def.baseOutputMW} MW`
+              ? `${Math.round(def.baseOutputMW * mult)} MW`
               : def.baseStorageMWh > 0
-              ? `${def.baseStorageMWh} MWh`
+              ? `${Math.round(def.baseStorageMWh * mult)} MWh`
               : def.baseRPPerHour > 0
-              ? `+${def.baseRPPerHour} I+D`
-              : '+20% Red';
+              ? `+${(def.baseRPPerHour * mult).toFixed(1)} I+D`
+              : `+${Math.round(getSubstationBonusForLevel(lvl) * 100)}% Red`;
 
           return (
             <button
               key={type}
               type="button"
-              onClick={() => !isLocked && selectTool(type)}
+              data-testid={`tool-${type}`}
+              onClick={() => {
+                if (isLocked) {
+                  if (def.requiredTechId) focusTechInDrawer(def.requiredTechId);
+                  return;
+                }
+                selectTool(type);
+              }}
               onMouseEnter={() => setHovered(type)}
               onMouseLeave={() => setHovered(null)}
               aria-disabled={isLocked}
@@ -117,9 +150,13 @@ export const BuildDock: React.FC = () => {
                 {def.hotkey}
               </span>
 
-              {isLocked && (
+              {isLocked ? (
                 <Lock className="absolute right-1 top-1 h-2.5 w-2.5 text-violet-400 sm:right-1.5 sm:top-1.5 sm:h-3 sm:w-3" />
-              )}
+              ) : lvl > 1 ? (
+                <span className="absolute right-1 top-1 rounded bg-emerald-500/25 px-1 font-mono-num text-[8px] font-bold text-emerald-300">
+                  N{lvl}
+                </span>
+              ) : null}
 
               <div
                 className="flex h-7 w-7 items-center justify-center rounded-lg transition group-hover:scale-105 sm:h-8 sm:w-8"
@@ -136,7 +173,7 @@ export const BuildDock: React.FC = () => {
               </div>
               <div className="font-mono-num flex items-center gap-1 text-[9px] sm:text-[10px]">
                 <span className={canAfford || isLocked ? 'text-slate-300' : 'font-bold text-rose-400'}>
-                  ${def.cost}
+                  ${cost}
                 </span>
               </div>
               <div className="hidden font-mono-num text-[9px] font-medium text-cyan-400/90 sm:block">
@@ -151,6 +188,7 @@ export const BuildDock: React.FC = () => {
         {/* Demolish tool */}
         <button
           type="button"
+          data-testid="tool-demolish"
           onClick={() => selectTool('demolish')}
           title="Demoler edificio (D) — Recupera 45%"
           className={`relative flex min-w-[56px] shrink-0 flex-col items-center justify-center rounded-xl px-1.5 py-1.5 transition sm:min-w-[66px] sm:px-2.5 sm:py-2 ${

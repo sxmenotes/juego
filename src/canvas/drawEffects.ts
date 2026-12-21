@@ -20,6 +20,9 @@ export function getNightFactor(hourOfDay: number): number {
   return (hourOfDay - 15.5) / 6;
 }
 
+let skyCacheCanvas: HTMLCanvasElement | null = null;
+let skyCacheKey = '';
+
 export function drawSkyBackdrop(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -28,6 +31,39 @@ export function drawSkyBackdrop(
   weather: WeatherType
 ): void {
   const night = getNightFactor(hourOfDay);
+  const hourBucket = Math.round(hourOfDay * 4);
+  const key = `${w}x${h}:${hourBucket}:${weather}`;
+
+  if (typeof document !== 'undefined') {
+    if (!skyCacheCanvas) {
+      skyCacheCanvas = document.createElement('canvas');
+    }
+    if (skyCacheKey !== key) {
+      skyCacheCanvas.width = Math.max(1, Math.floor(w));
+      skyCacheCanvas.height = Math.max(1, Math.floor(h));
+      const sctx = skyCacheCanvas.getContext('2d', { alpha: false });
+      if (sctx) {
+        renderSkyBackdropDirect(sctx, w, h, hourOfDay, night, weather);
+        skyCacheKey = key;
+      }
+    }
+    if (skyCacheKey === key) {
+      ctx.drawImage(skyCacheCanvas, 0, 0, w, h);
+      return;
+    }
+  }
+
+  renderSkyBackdropDirect(ctx, w, h, hourOfDay, night, weather);
+}
+
+function renderSkyBackdropDirect(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  hourOfDay: number,
+  night: number,
+  weather: WeatherType
+): void {
   const isDawn = hourOfDay >= 5 && hourOfDay < 9;
   const isDusk = hourOfDay >= 16 && hourOfDay < 21;
 

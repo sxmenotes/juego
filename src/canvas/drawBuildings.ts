@@ -99,21 +99,17 @@ export function drawTerrainTile(
     const left = dayBright > 0.5 ? '#075985' : '#06263b';
     const right = dayBright > 0.5 ? '#0c4a6e' : '#05304a';
     drawIsoBox(ctx, sx, topY, hw, hh, baseDepth, top, left, right, 'rgba(125, 211, 252, 0.24)');
-    // Animated water shimmer lines
-    ctx.save();
-    drawDiamondPath(ctx, sx, topY, hw, hh);
-    ctx.clip();
+    // Animated water shimmer lines (bounded inside diamond without expensive stencil clip)
     const waveOffset = ((timeSec * 18 + tile.x * 9 + tile.y * 13) % 24) - 12;
     ctx.strokeStyle = `rgba(186, 230, 253, ${0.26 + dayBright * 0.18})`;
     ctx.lineWidth = Math.max(1, 1.5 * zoom);
     for (let i = -1; i <= 1; i++) {
-      const oy = topY + hh + (i * 8 + waveOffset * 0.35) * zoom;
+      const oy = topY + hh + (i * 5.5 + waveOffset * 0.25) * zoom;
       ctx.beginPath();
-      ctx.moveTo(sx - 18 * zoom + i * 5 * zoom, oy - 3 * zoom);
-      ctx.quadraticCurveTo(sx + i * 5 * zoom, oy + 2 * zoom, sx + 18 * zoom + i * 5 * zoom, oy - 3 * zoom);
+      ctx.moveTo(sx - 14 * zoom + i * 4 * zoom, oy - 2 * zoom);
+      ctx.quadraticCurveTo(sx + i * 4 * zoom, oy + 2 * zoom, sx + 14 * zoom + i * 4 * zoom, oy - 2 * zoom);
       ctx.stroke();
     }
-    ctx.restore();
 
     // Subtle autonomous glowing river barge on select river tiles
     if (!tile.building && tile.owned && ((tile.x === 11 && tile.y === 5) || (tile.x === 11 && tile.y === 10))) {

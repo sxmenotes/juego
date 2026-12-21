@@ -1,6 +1,6 @@
 import { GameState, GRID_SIZE } from '../types/game';
 
-const SAVE_KEY = 'helios_grid_save_v4';
+const SAVE_KEY = 'helios_grid_save_v5';
 
 export function hasSavedGame(): boolean {
   try {
@@ -19,15 +19,12 @@ export function serializeState(state: GameState): string {
   return JSON.stringify(clean);
 }
 
-/**
- * Parses v4 saved JSON cleanly (rejects incompatible legacy 10x10 grids so players start fresh on the 16x16 map).
- */
 export function parseSavedState(raw: string): GameState | null {
   try {
     const parsed = JSON.parse(raw) as Partial<GameState>;
     if (
       !parsed ||
-      parsed.version !== 4 ||
+      parsed.version !== 5 ||
       !Array.isArray(parsed.grid) ||
       parsed.grid.length !== GRID_SIZE ||
       typeof parsed.cash !== 'number' ||
@@ -37,8 +34,23 @@ export function parseSavedState(raw: string): GameState | null {
       return null;
     }
 
+    const rawTechs = Array.isArray(parsed.unlockedTechIds) ? parsed.unlockedTechIds : [];
+    const migratedTechs = Array.from(
+      new Set(
+        rawTechs.map((id) => {
+          if (id === 'tokamak_fusion') return 'fusion_lv1';
+          if (id === 'deep_geo') return 'geo_lv1';
+          return id;
+        })
+      )
+    );
+
     return {
       ...parsed,
+      unlockedTechIds: migratedTechs,
+      prevWeather: parsed.prevWeather ?? parsed.weather ?? 'clear',
+      weatherTransition:
+        typeof parsed.weatherTransition === 'number' ? parsed.weatherTransition : 1,
       activeResearchId: parsed.activeResearchId ?? null,
       researchProgress: parsed.researchProgress ?? {},
       researchPaid: Array.isArray(parsed.researchPaid) ? parsed.researchPaid : [],

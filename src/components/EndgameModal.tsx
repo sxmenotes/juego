@@ -13,7 +13,10 @@ export const EndgameModal: React.FC = () => {
   if (!isGameOver && !isVictory) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-md animate-fade-in sm:p-4">
+    <div
+      data-testid="endgame-modal"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-md animate-fade-in sm:p-4"
+    >
       <div
         className={`glass-panel-strong max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl border p-5 text-center shadow-2xl custom-scroll sm:p-7 ${
           isGameOver ? 'border-rose-500/50' : 'border-emerald-400/50'
@@ -76,6 +79,7 @@ export const EndgameModal: React.FC = () => {
           )}
           <button
             type="button"
+            data-testid="retry-btn"
             onClick={() => startNewGame(game.difficulty)}
             className="flex items-center justify-center gap-2 rounded-xl bg-slate-800 px-6 py-2.5 text-xs font-bold text-slate-100 ring-1 ring-slate-600 transition hover:bg-slate-700"
           >

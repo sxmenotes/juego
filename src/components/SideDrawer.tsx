@@ -1,14 +1,12 @@
 import React, { useState } from 'react';
 import {
-  Ban,
   BarChart3,
   BatteryCharging,
-  CheckCircle2,
+  Bot,
   Clock,
   FileText,
   FlaskConical,
   Leaf,
-  Lock,
   PlugZap,
   ShieldCheck,
   TrendingUp,
@@ -17,18 +15,14 @@ import {
   Zap,
 } from 'lucide-react';
 import { getRepairCost } from '../data/buildings';
-import { TECH_MAP, TECH_TREE } from '../data/techTree';
-import { canStartResearch } from '../engine/simulation';
 import { useGameStore } from '../store/useGameStore';
 import {
-  BatteryMode,
   Contract,
   GRID_SIZE,
-  TechBranch,
-  TechNode,
   TelemetryPoint,
   TickStats,
 } from '../types/game';
+import { TechTreeGraph } from './TechTreeGraph';
 
 function formatMoney(amount: number, showPlus = false): string {
   const rounded = Math.round(amount);
@@ -223,7 +217,7 @@ const EnergyMixBar: React.FC<{ stats: TickStats }> = ({ stats }) => {
     { label: 'Geo', mw: stats.geoMW, color: '#fb923c' },
     { label: 'Fusión', mw: stats.fusionMW, color: '#e879f9' },
     { label: 'Gas', mw: stats.gasMW, color: '#f97316' },
-    { label: 'Import.', mw: stats.importedMW, color: '#f43f5e' },
+    { label: 'Respaldo', mw: stats.importedMW, color: '#f43f5e' },
   ].filter((s) => s.mw > 0.2);
 
   const total = segments.reduce((sum, s) => sum + s.mw, 0);
@@ -271,22 +265,15 @@ export const SideDrawer: React.FC = () => {
   const setActiveDrawer = useGameStore((s) => s.setActiveDrawer);
   const game = useGameStore((s) => s.game);
   const acceptContract = useGameStore((s) => s.acceptContract);
-  const researchTech = useGameStore((s) => s.researchTech);
   const takeLoan = useGameStore((s) => s.takeLoan);
   const repayLoan = useGameStore((s) => s.repayLoan);
-  const setBatteryMode = useGameStore((s) => s.setBatteryMode);
-  const toggleAutoImport = useGameStore((s) => s.toggleAutoImport);
   const repairAllBuildings = useGameStore((s) => s.repairAllBuildings);
 
   if (!activeDrawer) return null;
 
   const hasActiveContract = game.contracts.some((c) => c.status === 'active');
-  const hasArbitrageTech = game.unlockedTechIds.includes('spot_arbitrage');
-  const activeNode = game.activeResearchId ? TECH_MAP[game.activeResearchId] : null;
-  const activeProg = activeNode ? game.researchProgress[activeNode.id] ?? 0 : 0;
+  const hasAutoBots = game.unlockedTechIds.includes('auto_repair_bots');
 
-  // Fleet repair calculation
-  const repairDiscount = game.unlockedTechIds.includes('cyber_firewall') ? 0.65 : 1;
   let damagedCount = 0;
   let totalRepairCost = 0;
   for (let y = 0; y < GRID_SIZE; y++) {
@@ -294,42 +281,18 @@ export const SideDrawer: React.FC = () => {
       const b = game.grid[y][x].building;
       if (b && (b.condition ?? 100) < 95) {
         damagedCount++;
-        totalRepairCost += Math.max(
-          15,
-          Math.round(getRepairCost(b.type, b.level, b.condition ?? 100) * repairDiscount)
-        );
+        totalRepairCost += getRepairCost(b.type, b.level, b.condition ?? 100);
       }
     }
   }
 
-  const batteryModeOptions: { id: BatteryMode; title: string; desc: string; locked?: boolean }[] = [
-    {
-      id: 'auto',
-      title: 'Equilibrio',
-      desc: 'Carga sobrantes y cubre cualquier déficit.',
-    },
-    {
-      id: 'reserve',
-      title: 'Reserva',
-      desc: 'Guarda carga solo para crisis o red < 62%.',
-    },
-    {
-      id: 'arbitrage',
-      title: 'Arbitraje',
-      desc: 'Compra barato (≤$9) y vende en pico (≥$15.5).',
-      locked: !hasArbitrageTech,
-    },
-  ];
-
-  const branches: { id: TechBranch; label: string }[] = [
-    { id: 'generation', label: 'Generación Avanzada' },
-    { id: 'storage', label: 'Almacenamiento y Eólica' },
-    { id: 'grid', label: 'Red Inteligente y Mercado' },
-    { id: 'resilience', label: 'Resiliencia ante Desastres' },
-  ];
-
   return (
-    <aside className="pointer-events-auto fixed inset-x-2 bottom-[96px] top-[102px] z-30 flex flex-col overflow-hidden rounded-2xl glass-panel-strong animate-slide-in-right sm:inset-x-auto sm:bottom-[132px] sm:right-3 sm:top-20 sm:w-[430px] sm:max-w-[calc(100vw-24px)]">
+    <aside
+      data-testid="side-drawer"
+      className={`pointer-events-auto fixed inset-x-2 bottom-[96px] top-[102px] z-30 flex flex-col overflow-hidden rounded-2xl glass-panel-strong animate-slide-in-right sm:inset-x-auto sm:bottom-[132px] sm:right-3 sm:top-20 sm:max-w-[calc(100vw-24px)] ${
+        activeDrawer === 'tech' ? 'sm:w-[790px] lg:w-[880px]' : 'sm:w-[480px]'
+      }`}
+    >
       {/* Header Tabs */}
       <div className="flex items-center justify-between border-b border-slate-700/60 px-3 py-2.5">
         <div className="flex items-center gap-1">
@@ -382,7 +345,7 @@ export const SideDrawer: React.FC = () => {
         {activeDrawer === 'contracts' && (
           <div className="space-y-3">
             <div className="text-xs text-slate-400">
-              Cada contrato introduce compromisos reales: carga adicional, reserva MWh o cero carbono. Solo 1 activo a la vez.
+              Cumple contratos municipales para obtener capital extra y puntos de I+D. Solo 1 contrato activo a la vez.
             </div>
             {game.contracts.map((c: Contract) => {
               const isActive = c.status === 'active';
@@ -502,242 +465,59 @@ export const SideDrawer: React.FC = () => {
           </div>
         )}
 
-        {activeDrawer === 'tech' && (
-          <div className="space-y-4">
-            {/* Active Research Status Banner */}
-            <div className="rounded-xl bg-violet-500/12 p-3 ring-1 ring-violet-400/30">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-violet-200">
-                  {activeNode ? `Investigando: ${activeNode.name}` : 'Sin proyecto activo'}
-                </span>
-                <span className="font-mono-num text-[11px] text-violet-300">
-                  +{(game.lastTickStats.rpPerHour + 0.35).toFixed(1)} I+D/h
-                </span>
-              </div>
-              {activeNode ? (
-                <>
-                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-900">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-all"
-                      style={{ width: `${Math.min(100, (activeProg / activeNode.costRP) * 100)}%` }}
-                    />
-                  </div>
-                  <div className="font-mono-num mt-1 flex justify-between text-[10px] text-slate-300">
-                    <span>
-                      {activeProg.toFixed(1)} / {activeNode.costRP} I+D
-                    </span>
-                    <span>Reserva bonus: {game.researchPoints.toFixed(0)} I+D</span>
-                  </div>
-                </>
-              ) : (
-                <p className="mt-1 text-[11px] text-slate-400">
-                  Financia una tecnología para investigarla con el tiempo. Construye Centros de I+D para acelerar. (Reserva: {Math.floor(game.researchPoints)} I+D)
-                </p>
-              )}
-            </div>
-
-            {branches.map((branch) => {
-              const nodes = TECH_TREE.filter((n) => n.branch === branch.id);
-              return (
-                <div key={branch.id} className="space-y-2">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    {branch.label}
-                  </div>
-                  {nodes.map((node: TechNode) => {
-                    const unlocked = game.unlockedTechIds.includes(node.id);
-                    const isActive = game.activeResearchId === node.id;
-                    const alreadyPaid = game.researchPaid.includes(node.id);
-                    const prog = game.researchProgress[node.id] ?? 0;
-                    const progPct = Math.min(100, Math.round((prog / node.costRP) * 100));
-                    const excluded = Boolean(
-                      node.exclusiveWith &&
-                        (game.unlockedTechIds.includes(node.exclusiveWith) ||
-                          game.researchPaid.includes(node.exclusiveWith) ||
-                          game.activeResearchId === node.exclusiveWith)
-                    );
-                    const check = canStartResearch(game, node.id);
-
-                    return (
-                      <div
-                        key={node.id}
-                        className={`rounded-xl border p-3 transition ${
-                          unlocked
-                            ? 'border-emerald-500/40 bg-emerald-500/10'
-                            : isActive
-                            ? 'border-violet-400 bg-violet-500/15 ring-1 ring-violet-400/50'
-                            : excluded
-                            ? 'border-rose-900/50 bg-slate-950/60 opacity-45'
-                            : check.ok || alreadyPaid
-                            ? 'border-slate-700/70 bg-slate-900/60'
-                            : 'border-slate-800/60 bg-slate-950/50 opacity-60'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
-                              {unlocked ? (
-                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                              ) : excluded ? (
-                                <Ban className="h-3.5 w-3.5 text-rose-400" />
-                              ) : !check.ok && !isActive && !alreadyPaid ? (
-                                <Lock className="h-3.5 w-3.5 text-slate-500" />
-                              ) : null}
-                              {node.name}
-                            </div>
-                            <p className="mt-0.5 text-[11px] text-slate-400">{node.description}</p>
-                            {node.requires && node.requires.length > 0 && !unlocked && (
-                              <div className="mt-1 text-[10px] text-slate-500">
-                                Req.: {node.requires.map((r) => TECH_MAP[r]?.name ?? r).join(' + ')}
-                              </div>
-                            )}
-                          </div>
-                          <span className="shrink-0 rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-300">
-                            {node.effectLabel}
-                          </span>
-                        </div>
-
-                        {prog > 0 && !unlocked && (
-                          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                            <div
-                              className="h-full rounded-full bg-violet-400"
-                              style={{ width: `${progPct}%` }}
-                            />
-                          </div>
-                        )}
-
-                        {!unlocked && (
-                          <div className="mt-2.5 flex items-center justify-between border-t border-slate-700/50 pt-2">
-                            <span className="font-mono-num text-[11px] text-slate-300">
-                              {alreadyPaid ? (
-                                <span className="text-emerald-300">Pagada</span>
-                              ) : (
-                                `$${node.costCash}`
-                              )}{' '}
-                              · {Math.round(prog)}/{node.costRP} I+D
-                            </span>
-                            {isActive ? (
-                              <span className="text-[11px] font-bold text-violet-300 animate-pulse-soft">
-                                En curso ({progPct}%)
-                              </span>
-                            ) : excluded ? (
-                              <span className="text-[10px] font-semibold text-rose-400">
-                                Doctrina bloqueada
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={!check.ok}
-                                onClick={() => researchTech(node.id)}
-                                className="rounded-lg bg-violet-500 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-violet-400 disabled:cursor-not-allowed disabled:opacity-35"
-                              >
-                                {alreadyPaid ? 'Reanudar' : 'Iniciar'}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-        )}
+        {activeDrawer === 'tech' && <TechTreeGraph />}
 
         {activeDrawer === 'finance' && (
           <div className="space-y-3">
-            {/* Crystal-Clear Battery Dispatch Card */}
-            <div className="rounded-xl border border-slate-700/60 bg-slate-900/65 p-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                  <BatteryCharging className="h-4 w-4" />
-                  Despacho de Baterías
+            {/* Simple, Self-Explanatory Automatic Grid Status */}
+            <div className="rounded-xl border border-slate-700/60 bg-slate-900/65 p-3 space-y-2">
+              <div className="flex items-start gap-2 text-xs">
+                <BatteryCharging className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <div>
+                  <div className="font-bold text-slate-100">
+                    Baterías Automáticas ({Math.round(game.batteryChargeMWh)}/{Math.round(game.batteryCapacityMWh)} MWh)
+                  </div>
+                  <div className="text-[11px] text-cyan-200">{game.lastTickStats.batteryStatus}</div>
                 </div>
-                <span className="font-mono-num text-[10px] text-slate-400">
-                  {Math.round(game.batteryChargeMWh)}/{Math.round(game.batteryCapacityMWh)} MWh
-                </span>
               </div>
-              <div className="mt-2 grid grid-cols-3 gap-1.5">
-                {batteryModeOptions.map((opt) => {
-                  const active = game.batteryMode === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setBatteryMode(opt.id)}
-                      className={`rounded-lg border p-2 text-left transition ${
-                        active
-                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-50'
-                          : opt.locked
-                          ? 'border-slate-800 bg-slate-950/60 text-slate-500 opacity-65'
-                          : 'border-slate-700/60 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-[11px] font-bold">
-                        <span>{opt.title}</span>
-                        {opt.locked && <Lock className="h-3 w-3 text-violet-400" />}
-                      </div>
-                      <div className="mt-0.5 text-[9px] leading-tight text-slate-400">
-                        {opt.desc}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="mt-2 rounded-lg bg-slate-950/60 px-2.5 py-1.5 text-[11px] text-cyan-200">
-                <span className="font-semibold text-slate-400">Ahora: </span>
-                {game.lastTickStats.batteryStatus}
+              <div className="flex items-start gap-2 border-t border-slate-800 pt-2 text-xs">
+                <PlugZap className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+                <div>
+                  <div className="font-bold text-slate-100">
+                    Red Regional Automática (máx {game.lastTickStats.importCapMW} MW)
+                  </div>
+                  <div className="text-[11px] text-cyan-200">{game.lastTickStats.importStatus}</div>
+                </div>
               </div>
             </div>
 
-            {/* Crystal-Clear External Interconnect Card */}
-            <div className="rounded-xl border border-slate-700/60 bg-slate-900/65 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-cyan-300">
-                  <PlugZap className="h-4 w-4" />
-                  Respaldo Externo (Interconexión)
-                </div>
-                <button
-                  type="button"
-                  onClick={toggleAutoImport}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-                    game.autoImportEnabled
-                      ? 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
-                      : 'bg-slate-800 text-slate-400 ring-1 ring-slate-600 hover:text-slate-200'
-                  }`}
-                >
-                  {game.autoImportEnabled ? 'ACTIVADO' : 'DESACTIVADO'}
-                </button>
+            {/* Fleet Repair / Bots Status */}
+            {hasAutoBots ? (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-200">
+                <Bot className="h-4 w-4 text-emerald-400" />
+                <span>Bots de Mantenimiento reparando tu red automáticamente</span>
               </div>
-              <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
-                Si te faltan MW y las baterías se agotan, compra energía de emergencia a otra región a <span className="font-mono-num text-amber-300">${game.lastTickStats.importPrice}/MWh</span> (máx {game.lastTickStats.importCapMW} MW) para evitar apagones.
-              </p>
-              <div className="mt-2 rounded-lg bg-slate-950/60 px-2.5 py-1.5 text-[11px] text-cyan-200">
-                <span className="font-semibold text-slate-400">Ahora: </span>
-                {game.lastTickStats.importStatus}
-              </div>
-            </div>
-
-            {/* Fleet Repair Banner (if any plants are damaged/worn) */}
-            {damagedCount > 0 && (
-              <div className="flex items-center justify-between rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2.5">
-                <div className="text-xs">
-                  <div className="font-bold text-amber-200">
-                    {damagedCount} planta{damagedCount > 1 ? 's' : ''} con desgaste/daño
+            ) : (
+              damagedCount > 0 && (
+                <div className="flex items-center justify-between rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2.5">
+                  <div className="text-xs">
+                    <div className="font-bold text-amber-200">
+                      {damagedCount} planta{damagedCount > 1 ? 's' : ''} con desgaste
+                    </div>
+                    <div className="text-[10px] text-amber-200/75">
+                      Investiga Bots de Mantenimiento en I+D para automatizarlo.
+                    </div>
                   </div>
-                  <div className="text-[10px] text-amber-200/75">
-                    El desgaste por debajo del 85% reduce su producción.
-                  </div>
+                  <button
+                    type="button"
+                    disabled={game.cash < totalRepairCost}
+                    onClick={repairAllBuildings}
+                    className="flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-40"
+                  >
+                    <Wrench className="h-3.5 w-3.5" /> ${totalRepairCost}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={game.cash < totalRepairCost}
-                  onClick={repairAllBuildings}
-                  className="flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-40"
-                >
-                  <Wrench className="h-3.5 w-3.5" /> ${totalRepairCost}
-                </button>
-              </div>
+              )
             )}
 
             <EnergyMixBar stats={game.lastTickStats} />
@@ -747,7 +527,7 @@ export const SideDrawer: React.FC = () => {
             {/* P&L Breakdown */}
             <div className="rounded-xl bg-slate-900/60 p-3 text-xs">
               <div className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Estado de Resultados (por hora)
+                Balance Económico (por hora)
               </div>
               <div className="space-y-1.5 font-mono-num">
                 <div className="flex justify-between">
@@ -758,29 +538,29 @@ export const SideDrawer: React.FC = () => {
                 </div>
                 {game.lastTickStats.exportRevPerHour > 0.5 && (
                   <div className="flex justify-between">
-                    <span className="text-slate-400">Exportación excedente</span>
+                    <span className="text-slate-400">Venta de excedente regional</span>
                     <span className="text-emerald-300">+{formatMoney(game.lastTickStats.exportRevPerHour)}</span>
                   </div>
                 )}
                 <div className="flex justify-between">
                   <span className="text-slate-400">
-                    Bono energía limpia ({Math.round(game.lastTickStats.cleanRatio * 100)}%)
+                    Subsidio limpio ({Math.round(game.lastTickStats.cleanRatio * 100)}%)
                   </span>
                   <span className="text-cyan-400">+{formatMoney(game.lastTickStats.subsidyPerHour)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-400">Mantenimiento de red</span>
+                  <span className="text-slate-400">Mantenimiento plantas y red</span>
                   <span className="text-rose-400">-{formatMoney(game.lastTickStats.upkeepPerHour)}</span>
                 </div>
                 {game.lastTickStats.importCostPerHour > 0.5 && (
                   <div className="flex justify-between">
-                    <span className="text-slate-400">Importación / compra red</span>
+                    <span className="text-slate-400">Compra de respaldo regional</span>
                     <span className="text-rose-400">-{formatMoney(game.lastTickStats.importCostPerHour)}</span>
                   </div>
                 )}
                 {game.lastTickStats.carbonTaxPerHour > 0.5 && (
                   <div className="flex justify-between">
-                    <span className="text-slate-400">Impuesto al carbono (Gas)</span>
+                    <span className="text-slate-400">Tasa de carbono (Gas)</span>
                     <span className="text-orange-400">-{formatMoney(game.lastTickStats.carbonTaxPerHour)}</span>
                   </div>
                 )}
@@ -804,17 +584,18 @@ export const SideDrawer: React.FC = () => {
             {/* Credit Line */}
             <div className="rounded-xl bg-slate-900/60 p-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-200">Línea de Crédito</span>
+                <span className="font-semibold text-slate-200">Crédito de Emergencia</span>
                 <span className="font-mono-num text-amber-300">
                   Deuda: {formatMoney(game.loanDebt)}
                 </span>
               </div>
               <p className="mt-1 text-[10px] leading-snug text-slate-400">
-                Interés 0.45%/h + amortización -$22/h · Límite $6,000.
+                Interés 0.45%/h + pago automático -$22/h · Tope $6,000.
               </p>
               <div className="mt-2.5 flex gap-2">
                 <button
                   type="button"
+                  data-testid="take-loan-btn"
                   onClick={takeLoan}
                   disabled={game.loanDebt >= 6000}
                   className="flex-1 rounded-lg bg-amber-500/20 py-1.5 text-xs font-bold text-amber-300 ring-1 ring-amber-400/30 transition hover:bg-amber-500/30 disabled:opacity-40"
@@ -824,6 +605,7 @@ export const SideDrawer: React.FC = () => {
                 {game.loanDebt > 0 && (
                   <button
                     type="button"
+                    data-testid="repay-loan-btn"
                     onClick={repayLoan}
                     disabled={game.cash <= 0}
                     className="flex-1 rounded-lg bg-emerald-500/20 py-1.5 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/30 transition hover:bg-emerald-500/30 disabled:opacity-40"
@@ -843,7 +625,7 @@ export const SideDrawer: React.FC = () => {
                 </div>
               </div>
               <div className="rounded-xl bg-slate-900/50 p-2">
-                <div className="text-[10px] uppercase text-slate-400">Crisis sup.</div>
+                <div className="text-[10px] uppercase text-slate-400">Eventos sup.</div>
                 <div className="font-mono-num text-sm font-bold text-emerald-300">
                   {game.stats.crisesSurvived}
                 </div>

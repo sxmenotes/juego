@@ -1,3 +1,4 @@
+import { getSubstationBonusForLevel } from '../data/buildings';
 import {
   BuildingType,
   GRID_SIZE,
@@ -27,15 +28,14 @@ export function getNeighbors(grid: Tile[][], x: number, y: number): Tile[] {
 }
 
 /**
- * Computes exact synergy bonuses and linked tile coordinates for a building placed at (x, y).
- * Used identically by simulation, hover preview, and TileInspector so numbers always match.
+ * Computes exact spatial & terrain synergy bonuses for a building at (x, y).
  */
 export function getTileSynergies(
   grid: Tile[][],
   x: number,
   y: number,
   buildingType: BuildingType,
-  unlockedTechIds: string[] = []
+  _unlockedTechIds: string[] = []
 ): SynergyResult {
   const tile = grid[y]?.[x];
   if (!tile) {
@@ -45,7 +45,6 @@ export function getTileSynergies(
   const bonuses: SynergyBonus[] = [];
   const linkedCoords: GridCoord[] = [];
   const neighbors = getNeighbors(grid, x, y);
-  const techSet = new Set(unlockedTechIds);
 
   // Terrain synergies
   if (buildingType === 'wind' && tile.terrain === 'highland') {
@@ -57,7 +56,16 @@ export function getTileSynergies(
     });
   }
 
-  // Orthogonal substation boost (applies to generators & batteries)
+  if (buildingType === 'solar' && tile.terrain === 'river') {
+    bonuses.push({
+      source: 'floating_cooling',
+      label: 'Refrigeración Río',
+      multiplierBonus: 0.1,
+      kind: 'output',
+    });
+  }
+
+  // Orthogonal substation boost (uses each neighbor substation's built level: +20% / +28% / +36%)
   if (
     buildingType === 'solar' ||
     buildingType === 'wind' ||
@@ -68,9 +76,11 @@ export function getTileSynergies(
     buildingType === 'battery'
   ) {
     let subCount = 0;
+    let subBonusSum = 0;
     for (const n of neighbors) {
       if (n.building?.type === 'substation') {
         subCount++;
+        subBonusSum += getSubstationBonusForLevel(n.building.level);
         linkedCoords.push({ x: n.x, y: n.y });
       }
     }
@@ -78,7 +88,7 @@ export function getTileSynergies(
       bonuses.push({
         source: 'substation',
         label: subCount > 1 ? `Subestación ×${subCount}` : 'Subestación',
-        multiplierBonus: Math.min(subCount * 0.2, 0.4), // cap at +40% from 2+ substations
+        multiplierBonus: Math.min(subBonusSum, 0.56),
         kind: buildingType === 'battery' ? 'storage' : 'output',
       });
     }
@@ -167,33 +177,6 @@ export function getTileSynergies(
     }
   }
 
-  // Tech bonuses
-  if (buildingType === 'solar' && techSet.has('perovskite')) {
-    bonuses.push({
-      source: 'tech_perovskite',
-      label: 'Perovskita (I+D)',
-      multiplierBonus: 0.25,
-      kind: 'output',
-    });
-  }
-  if (buildingType === 'wind' && techSet.has('aero_blades')) {
-    bonuses.push({
-      source: 'tech_aero',
-      label: 'Turbinas Aero (I+D)',
-      multiplierBonus: 0.3,
-      kind: 'output',
-    });
-  }
-  if (buildingType === 'battery' && techSet.has('solid_state')) {
-    bonuses.push({
-      source: 'tech_solid',
-      label: 'Estado Sólido (I+D)',
-      multiplierBonus: 0.4,
-      kind: 'storage',
-    });
-  }
-
-  // Total additive bonus multiplier
   const totalBonus = bonuses.reduce((sum, b) => sum + b.multiplierBonus, 0);
   return {
     totalMultiplier: 1 + totalBonus,

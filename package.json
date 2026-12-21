@@ -8,7 +8,9 @@
     "build": "node ./node_modules/typescript/bin/tsc -b && node ./node_modules/vite/bin/vite.js build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e": "playwright test tests/jugabilidad --project=\"Desktop Chrome\" --project=\"Mobile Pixel 7\"",
+    "test:e2e:all": "playwright test"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
@@ -17,7 +19,9 @@
     "zustand": "^5.0.2"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.0.0",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",

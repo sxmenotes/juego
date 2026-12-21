@@ -3,8 +3,8 @@ import { soundEngine } from '../audio/soundEngine';
 import {
   BUILDINGS,
   getDemolishRefund,
+  getLevelOutputMult,
   getRepairCost,
-  getUpgradeCost,
 } from '../data/buildings';
 import { TECH_MAP } from '../data/techTree';
 import {
@@ -26,7 +26,6 @@ import {
 } from '../engine/simulation';
 import {
   ActiveBuff,
-  BatteryMode,
   BuildingType,
   Difficulty,
   FloatingText,
@@ -41,7 +40,7 @@ import {
 export type ActiveTool = BuildingType | 'demolish' | null;
 export type DrawerTab = 'contracts' | 'tech' | 'finance' | null;
 
-const GAME_HOURS_PER_REAL_SECOND_AT_1X = 0.55;
+const GAME_HOURS_PER_REAL_SECOND_AT_1X = 0.42; // Calm, comfortable ~57s per full 24h day at 1x
 
 let notifSeq = 1;
 let floatSeq = 1;
@@ -61,6 +60,7 @@ interface GameStore {
   selectedTool: ActiveTool;
   selectedTile: GridCoord | null;
   activeDrawer: DrawerTab;
+  focusedTechId: string | null;
   showWelcome: boolean;
   showSettings: boolean;
   hasSave: boolean;
@@ -76,12 +76,12 @@ interface GameStore {
   selectTool: (tool: ActiveTool) => void;
   selectTile: (coord: GridCoord | null) => void;
   setActiveDrawer: (tab: DrawerTab) => void;
+  focusTechInDrawer: (techId: string) => void;
   setSpeed: (speed: GameSpeed) => void;
   toggleMute: () => void;
 
   tick: (dtRealSeconds: number) => void;
   buildOnTile: (x: number, y: number) => boolean;
-  upgradeTile: (x: number, y: number) => boolean;
   demolishTile: (x: number, y: number) => boolean;
   repairTile: (x: number, y: number) => boolean;
   repairAllBuildings: () => boolean;
@@ -91,8 +91,6 @@ interface GameStore {
   claimMission: (id: string) => void;
   takeLoan: () => void;
   repayLoan: () => void;
-  setBatteryMode: (mode: BatteryMode) => void;
-  toggleAutoImport: () => void;
   resolveEvent: (choiceId: string) => void;
   toggleRationing: () => void;
   triggerOverdrive: () => void;
@@ -113,6 +111,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
   selectedTool: null,
   selectedTile: null,
   activeDrawer: null,
+  focusedTechId: null,
   showWelcome: true,
   showSettings: false,
   hasSave: hasSavedGame(),
@@ -136,7 +135,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         {
           id: `n-${notifSeq++}`,
           title: 'Partida en pausa (08:00)',
-          message: 'Coloca generadores, compra parcelas adyacentes y pulsa Espacio para iniciar.',
+          message: 'Coloca generadores y pulsa Espacio para iniciar. Construir encima reemplaza lo anterior.',
           tone: 'info',
           timestamp: Date.now(),
         },
@@ -178,7 +177,26 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   setActiveDrawer: (tab) => {
     soundEngine.playHover();
-    set((s) => ({ activeDrawer: s.activeDrawer === tab ? null : tab }));
+    set((s) => ({
+      activeDrawer: s.activeDrawer === tab ? null : tab,
+      focusedTechId: tab === 'tech' ? s.focusedTechId : null,
+    }));
+  },
+
+  focusTechInDrawer: (techId) => {
+    const node = TECH_MAP[techId];
+    soundEngine.playHover();
+    set({ activeDrawer: 'tech', focusedTechId: techId });
+    if (node) {
+      const missing = (node.requires ?? [])
+        .filter((r) => !get().game.unlockedTechIds.includes(r))
+        .map((r) => TECH_MAP[r]?.name ?? r);
+      const msg =
+        missing.length > 0
+          ? `Investiga antes: ${missing.join(' + ')} ➔ luego ${node.name}.`
+          : `Ya puedes iniciar ${node.name} ($${node.costCash} · ${node.costRP} I+D).`;
+      get().pushNotification(`Ruta I+D: ${node.name}`, msg, 'info');
+    }
   },
 
   setSpeed: (speed) => {
@@ -208,7 +226,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       return;
     }
 
-    const clampedDt = Math.min(dtRealSeconds, 0.12);
+    const clampedDt = Math.min(dtRealSeconds, 0.25);
     const dtHours = clampedDt * game.speed * GAME_HOURS_PER_REAL_SECOND_AT_1X;
     const nextGame = simulateTick(game, dtHours);
 
@@ -256,6 +274,11 @@ export const useGameStore = create<GameStore>((set, get) => ({
     });
   },
 
+  /**
+   * Builds `selectedTool` at its currently researched level (`1`, `2`, or `3`).
+   * If the target tile already has a building, automatically destroys the old building
+   * (crediting 45% salvage) and builds the new one in its place!
+   */
   buildOnTile: (x, y) => {
     const { game, selectedTool } = get();
     if (!selectedTool || selectedTool === 'demolish') return false;
@@ -268,6 +291,9 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
 
     const def = BUILDINGS[selectedTool];
+    const lvl = check.targetLevel;
+    const lvlMult = getLevelOutputMult(lvl);
+
     const newGrid = game.grid.map((row, ry) =>
       ry === y
         ? row.map((tile, rx) =>
@@ -277,7 +303,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
                   building: {
                     id: `b-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
                     type: selectedTool,
-                    level: 1 as const,
+                    level: lvl,
                     builtAtHour: game.totalHours,
                     condition: 100,
                   },
@@ -290,66 +316,41 @@ export const useGameStore = create<GameStore>((set, get) => ({
     let nextGame: GameState = {
       ...game,
       grid: newGrid,
-      cash: game.cash - def.cost,
+      cash: game.cash - check.netCost,
       stats: {
         ...game.stats,
         buildingsBuilt: game.stats.buildingsBuilt + 1,
+        buildingsReplaced: game.stats.buildingsReplaced + (check.isReplace ? 1 : 0),
       },
       missions: game.missions.map((m) => ({ ...m })),
     };
 
+    const m = computeGridMetrics(nextGame);
+    nextGame.batteryCapacityMWh = m.batteryCapacityMWh;
+    nextGame.batteryChargeMWh = Math.min(nextGame.batteryChargeMWh, m.batteryCapacityMWh);
     nextGame = refreshStatsPreview(nextGame);
     evaluateMissions(nextGame);
     saveGameToStorage(nextGame);
-    soundEngine.playBuild();
 
-    const badge =
-      def.baseOutputMW > 0
-        ? `-$${def.cost} · +${def.baseOutputMW}MW`
-        : def.baseStorageMWh > 0
-        ? `-$${def.cost} · +${def.baseStorageMWh}MWh`
-        : def.baseRPPerHour > 0
-        ? `-$${def.cost} · +${def.baseRPPerHour} I+D/h`
-        : `-$${def.cost}`;
+    if (check.isReplace) {
+      soundEngine.playUpgrade();
+    } else {
+      soundEngine.playBuild();
+    }
+
+    const outVal = Math.round(def.baseOutputMW * lvlMult);
+    const storVal = Math.round(def.baseStorageMWh * lvlMult);
+    const costStr = check.netCost >= 0 ? `-$${check.netCost}` : `+$${Math.abs(check.netCost)}`;
+    const badge = check.isReplace
+      ? `Reemplazo Nv.${lvl} (${costStr})`
+      : outVal > 0
+      ? `${costStr} · +${outVal}MW`
+      : storVal > 0
+      ? `${costStr} · +${storVal}MWh`
+      : `${costStr} · Nv.${lvl}`;
 
     set({ game: nextGame });
     get().addFloatingText(x, y, badge, def.accentColor);
-    return true;
-  },
-
-  upgradeTile: (x, y) => {
-    const { game } = get();
-    const tile = game.grid[y]?.[x];
-    if (!tile?.building || tile.building.level >= 3) return false;
-
-    const targetLevel = (tile.building.level + 1) as 2 | 3;
-    const cost = getUpgradeCost(tile.building.type, targetLevel);
-    if (game.cash < cost) {
-      soundEngine.playError();
-      get().pushNotification('Fondos insuficientes', `Necesitas $${cost} para mejorar.`, 'warning');
-      return false;
-    }
-
-    const newGrid = game.grid.map((row, ry) =>
-      ry === y
-        ? row.map((t, rx) =>
-            rx === x && t.building
-              ? { ...t, building: { ...t.building, level: targetLevel, condition: 100 } }
-              : t
-          )
-        : row
-    );
-
-    const nextGame = refreshStatsPreview({
-      ...game,
-      grid: newGrid,
-      cash: game.cash - cost,
-    });
-
-    saveGameToStorage(nextGame);
-    soundEngine.playUpgrade();
-    set({ game: nextGame });
-    get().addFloatingText(x, y, `¡Nivel ${targetLevel}!`, '#34d399');
     return true;
   },
 
@@ -360,8 +361,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const cond = tile.building.condition ?? 100;
     if (cond >= 99) return false;
 
-    const discount = game.unlockedTechIds.includes('cyber_firewall') ? 0.65 : 1;
-    const cost = Math.max(15, Math.round(getRepairCost(tile.building.type, tile.building.level, cond) * discount));
+    const cost = getRepairCost(tile.building.type, tile.building.level, cond);
     if (game.cash < cost) {
       soundEngine.playError();
       get().pushNotification('Fondos insuficientes', `Necesitas $${cost} para reparar.`, 'warning');
@@ -392,7 +392,6 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   repairAllBuildings: () => {
     const { game } = get();
-    const discount = game.unlockedTechIds.includes('cyber_firewall') ? 0.65 : 1;
     let totalCost = 0;
     let count = 0;
 
@@ -402,7 +401,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         if (!b) continue;
         const cond = b.condition ?? 100;
         if (cond < 95) {
-          totalCost += Math.max(15, Math.round(getRepairCost(b.type, b.level, cond) * discount));
+          totalCost += getRepairCost(b.type, b.level, cond);
           count++;
         }
       }
@@ -538,14 +537,12 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const { game } = get();
     const node = TECH_MAP[id];
     if (!node) return;
-
-    // Clicking the currently active project pauses/unassigns it? Keep it focused or let user switch cleanly
     if (game.activeResearchId === id) return;
 
     const check = canStartResearch(game, id);
     if (!check.ok) {
       soundEngine.playError();
-      get().pushNotification('No se puede investigar', check.reason ?? 'Requisitos pendientes', 'warning');
+      get().pushNotification('No disponible aún', check.reason ?? 'Requisitos pendientes', 'warning');
       return;
     }
 
@@ -561,7 +558,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     set({ game: nextGame });
     get().pushNotification(
       `Investigando: ${node.name}`,
-      `Requiere ${node.costRP} I+D. Construye Centros de I+D para acelerar.`,
+      `${node.effectLabel} (${node.costRP} puntos de I+D).`,
       'info'
     );
   },
@@ -602,7 +599,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     soundEngine.playCash();
     saveGameToStorage(nextGame);
     set({ game: nextGame });
-    get().pushNotification('Crédito emitido', '+$2,500 recibidos (interés 0.45%/h + -$22/h).', 'info');
+    get().pushNotification('Crédito recibido', '+$2,500 en caja (interés 0.45%/h + -$22/h).', 'info');
   },
 
   repayLoan: () => {
@@ -621,44 +618,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     soundEngine.playCash();
     saveGameToStorage(nextGame);
     set({ game: nextGame });
-    get().pushNotification('Deuda reducida', `Pagaste $${Math.round(amount)} de la línea de crédito.`, 'success');
-  },
-
-  setBatteryMode: (mode) => {
-    const { game } = get();
-    if (mode === 'arbitrage' && !game.unlockedTechIds.includes('spot_arbitrage')) {
-      soundEngine.playError();
-      get().pushNotification(
-        'Modo Arbitraje bloqueado',
-        'Investiga "Algoritmos de Arbitraje" en el panel I+D.',
-        'warning'
-      );
-      return;
-    }
-    soundEngine.playHover();
-    set((s) => {
-      const next = refreshStatsPreview({ ...s.game, batteryMode: mode });
-      saveGameToStorage(next);
-      return { game: next };
-    });
-    const labels: Record<BatteryMode, [string, string]> = {
-      auto: ['Baterías: Equilibrio', 'Cargan sobrantes y cubren cualquier déficit al instante.'],
-      reserve: ['Baterías: Reserva de Crisis', 'Guardan la carga; solo descargan si hay crisis o red < 62%.'],
-      arbitrage: ['Baterías: Arbitraje Spot', 'Compran barato (≤$9) y venden en hora punta (≥$15.5).'],
-    };
-    get().pushNotification(labels[mode][0], labels[mode][1], 'info');
-  },
-
-  toggleAutoImport: () => {
-    soundEngine.playHover();
-    set((s) => {
-      const next = refreshStatsPreview({
-        ...s.game,
-        autoImportEnabled: !s.game.autoImportEnabled,
-      });
-      saveGameToStorage(next);
-      return { game: next };
-    });
+    get().pushNotification('Deuda reducida', `Pagaste $${Math.round(amount)} del crédito.`, 'success');
   },
 
   resolveEvent: (choiceId) => {
@@ -720,19 +680,24 @@ export const useGameStore = create<GameStore>((set, get) => ({
       soundEngine.playError();
       return;
     }
+    const hasCryo = game.unlockedTechIds.includes('overdrive_coolant');
+    const dur = hasCryo ? 12 : 6;
+    const cd = hasCryo ? 9 : 14;
     soundEngine.playUpgrade();
     set((s) => {
       const next = refreshStatsPreview({
         ...s.game,
-        overdriveHoursLeft: 6,
-        overdriveCooldownHours: 14,
+        overdriveHoursLeft: dur,
+        overdriveCooldownHours: cd,
       });
       saveGameToStorage(next);
       return { game: next };
     });
     get().pushNotification(
-      '¡Overdrive Activado (6h)!',
-      '+35% generación total. Mantenimiento ×2 y mayor desgaste.',
+      `¡Overdrive Activado (${dur}h)!`,
+      hasCryo
+        ? '+35% generación con Refrigeración Criogénica (sin desgaste extra).'
+        : '+35% generación total. Mantenimiento ×2.',
       'warning'
     );
   },
@@ -741,20 +706,18 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const { game } = get();
     const crisis = game.activeCrisis;
     if (!crisis?.repairCost) return;
-    const discount = game.unlockedTechIds.includes('cyber_firewall') ? 0.65 : 1;
-    const cost = Math.round(crisis.repairCost * discount);
-    if (game.cash < cost) {
+    if (game.cash < crisis.repairCost) {
       soundEngine.playError();
-      get().pushNotification('Fondos insuficientes', `Necesitas $${cost} para mitigar la crisis.`, 'warning');
+      get().pushNotification('Fondos insuficientes', `Necesitas $${crisis.repairCost}.`, 'warning');
       return;
     }
     soundEngine.playTechUnlock();
     set((s) => {
       const next = refreshStatsPreview({
         ...s.game,
-        cash: s.game.cash - cost,
+        cash: s.game.cash - (crisis.repairCost ?? 0),
         activeCrisis: null,
-        crisisCooldownHours: 18,
+        crisisCooldownHours: 30,
         trust: Math.min(100, s.game.trust + 6),
         stats: {
           ...s.game.stats,
@@ -764,7 +727,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       saveGameToStorage(next);
       return { game: next };
     });
-    get().pushNotification('Crisis Mitigada', 'Operación restaurada al 100% (+6% Confianza).', 'success');
+    get().pushNotification('Evento Resuelto', 'Operación restaurada al 100% (+6% Confianza).', 'success');
   },
 
   dismissVictory: () => {
@@ -790,7 +753,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const parsed = parseSavedState(rawJson);
     if (!parsed) {
       soundEngine.playError();
-      get().pushNotification('Archivo inválido', 'Solo se admiten partidas compatibles (v4).', 'danger');
+      get().pushNotification('Archivo inválido', 'Solo se admiten partidas compatibles (v5).', 'danger');
       return false;
     }
     saveGameToStorage(parsed);

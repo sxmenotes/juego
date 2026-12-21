@@ -16,6 +16,7 @@ export const EmergencyControls: React.FC = () => {
     <div className="pointer-events-auto fixed bottom-[102px] left-2 z-20 flex flex-col gap-1.5 sm:bottom-[132px] sm:left-3">
       <button
         type="button"
+        data-testid="toggle-rationing-btn"
         onClick={toggleRationing}
         title="Racionamiento: -30% demanda, pero -4.5% Confianza/h y -45% ingresos"
         className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-left text-[11px] font-bold backdrop-blur-md transition sm:gap-2 sm:px-3 sm:py-2 sm:text-xs ${
@@ -35,6 +36,7 @@ export const EmergencyControls: React.FC = () => {
 
       <button
         type="button"
+        data-testid="trigger-overdrive-btn"
         onClick={triggerOverdrive}
         disabled={!overdriveReady}
         title="Overdrive (6h): +35% generación total, pero mantenimiento ×2"

@@ -99,14 +99,15 @@ export const GridCanvas: React.FC = () => {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
     const updateSize = () => {
       const parent = canvas.parentElement;
       const w = parent ? parent.clientWidth : window.innerWidth;
       const h = parent ? parent.clientHeight : window.innerHeight;
-      const dpr = window.devicePixelRatio || 1;
+      const maxDpr = w < 768 ? 1.35 : 1.75;
+      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
       canvas.width = Math.floor(w * dpr);
       canvas.height = Math.floor(h * dpr);
       canvas.style.width = `${w}px`;
@@ -123,13 +124,18 @@ export const GridCanvas: React.FC = () => {
 
     let rafId = 0;
     let lastFrameMs = performance.now();
+    let simAccSec = 0;
 
     const render = (nowMs: number) => {
       const dtSec = Math.min(0.1, (nowMs - lastFrameMs) / 1000);
       lastFrameMs = nowMs;
 
-      const store = useGameStore.getState();
-      store.tick(dtSec);
+      // Decouple heavy Zustand/React DOM updates (~12.5 Hz) from smooth 60 FPS Canvas rendering
+      simAccSec += dtSec;
+      if (simAccSec >= 0.08) {
+        useGameStore.getState().tick(simAccSec);
+        simAccSec = 0;
+      }
 
       const game = useGameStore.getState().game;
       const { selectedTool, selectedTile, floatingTexts } = useGameStore.getState();
@@ -170,6 +176,14 @@ export const GridCanvas: React.FC = () => {
           if (y < 0 || y >= GRID_SIZE) continue;
           const tile = game.grid[y][x];
           const pos = gridToScreen(x, y, originX, originY, zoom);
+          if (
+            pos.sx < -100 * zoom ||
+            pos.sx > w + 100 * zoom ||
+            pos.sy < -100 * zoom ||
+            pos.sy > h + 130 * zoom
+          ) {
+            continue;
+          }
           const { topX, topY } = drawTerrainTile(
             ctx,
             tile,
@@ -207,21 +221,16 @@ export const GridCanvas: React.FC = () => {
             }
           }
 
-          // Existing building
-          if (tile.building) {
-            drawBuilding(ctx, tile.building, topX, topY, zoom, {
-              timeSec,
-              nightFactor,
-              windSpeedFactor: weatherMeta.windMult,
-              batterySoC,
-              stability: game.stability,
-              solarFactor,
-            });
-          } else if (isHovered && selectedTool && selectedTool !== 'demolish') {
-            // Ghost preview
+          // Existing building (or Ghost replacement preview when hovering with a build tool!)
+          if (isHovered && selectedTool && selectedTool !== 'demolish' && tile.owned) {
             drawBuilding(
               ctx,
-              { id: 'ghost', type: selectedTool, level: 1, builtAtHour: 0 },
+              {
+                id: 'ghost',
+                type: selectedTool,
+                level: previewCheck?.targetLevel ?? 1,
+                builtAtHour: 0,
+              },
               topX,
               topY,
               zoom,
@@ -236,6 +245,15 @@ export const GridCanvas: React.FC = () => {
                 ghostValid: Boolean(previewCheck?.ok),
               }
             );
+          } else if (tile.building) {
+            drawBuilding(ctx, tile.building, topX, topY, zoom, {
+              timeSec,
+              nightFactor,
+              windSpeedFactor: weatherMeta.windMult,
+              batterySoC,
+              stability: game.stability,
+              solarFactor,
+            });
           }
         }
       }
@@ -274,6 +292,16 @@ export const GridCanvas: React.FC = () => {
 
         if (!previewCheck?.ok && previewCheck?.reason) {
           drawSynergyBadge(ctx, hPos.sx, hTopY, zoom, previewCheck.reason, false);
+        } else if (previewCheck?.isReplace) {
+          const sign = previewCheck.netCost >= 0 ? `-$${previewCheck.netCost}` : `+$${Math.abs(previewCheck.netCost)}`;
+          drawSynergyBadge(
+            ctx,
+            hPos.sx,
+            hTopY,
+            zoom,
+            `Reemplazar → Nv.${previewCheck.targetLevel} (${sign} neto)`,
+            true
+          );
         } else if (previewSynergy.bonuses.length > 0) {
           const bonusPct = Math.round((previewSynergy.totalMultiplier - 1) * 100);
           const first = previewSynergy.bonuses[0];
@@ -442,12 +470,8 @@ export const GridCanvas: React.FC = () => {
     if (selectedTool === 'demolish') {
       store.demolishTile(coord.x, coord.y);
     } else if (selectedTool) {
-      const tile = game.grid[coord.y]?.[coord.x];
-      if (tile?.building) {
-        store.selectTile(coord);
-      } else {
-        store.buildOnTile(coord.x, coord.y);
-      }
+      // Build on empty tile OR destroy & replace an existing building on top!
+      store.buildOnTile(coord.x, coord.y);
     } else {
       const tile = game.grid[coord.y]?.[coord.x];
       store.selectTile(tile ? coord : null);

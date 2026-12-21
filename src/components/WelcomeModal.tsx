@@ -14,7 +14,10 @@ export const WelcomeModal: React.FC = () => {
   if (!showWelcome) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-md animate-fade-in sm:p-4">
+    <div
+      data-testid="welcome-modal"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-md animate-fade-in sm:p-4"
+    >
       <div className="glass-panel-strong relative max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-cyan-500/30 p-5 text-center shadow-2xl custom-scroll sm:p-7">
         <div className="pointer-events-none absolute -top-24 left-1/2 h-48 w-72 -translate-x-1/2 rounded-full bg-cyan-500/20 blur-3xl" />
 
@@ -65,6 +68,7 @@ export const WelcomeModal: React.FC = () => {
                 <button
                   key={d}
                   type="button"
+                  data-testid={`difficulty-${d}`}
                   onClick={() => setDifficulty(d)}
                   className={`rounded-xl border px-2 py-2 text-center transition ${
                     active
@@ -91,6 +95,7 @@ export const WelcomeModal: React.FC = () => {
             <>
               <button
                 type="button"
+                data-testid="continue-game-btn"
                 onClick={continueSavedGame}
                 className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-6 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-cyan-500/25 transition hover:brightness-110"
               >
@@ -99,6 +104,7 @@ export const WelcomeModal: React.FC = () => {
               </button>
               <button
                 type="button"
+                data-testid="start-game-btn"
                 onClick={() => startNewGame(difficulty)}
                 className="flex items-center justify-center gap-2 rounded-xl bg-slate-800/80 px-5 py-3 text-sm font-semibold text-slate-200 ring-1 ring-slate-700 transition hover:bg-slate-700"
               >
@@ -109,6 +115,7 @@ export const WelcomeModal: React.FC = () => {
           ) : (
             <button
               type="button"
+              data-testid="start-game-btn"
               onClick={() => startNewGame(difficulty)}
               className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-8 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-cyan-500/25 transition hover:brightness-110"
             >

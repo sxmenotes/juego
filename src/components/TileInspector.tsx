@@ -1,16 +1,22 @@
 import React from 'react';
-import { ArrowUpCircle, Sparkles, Trash2, Wrench, X } from 'lucide-react';
+import { RefreshCw, Sparkles, Trash2, Wrench, X } from 'lucide-react';
 import {
   BUILDINGS,
   TERRAIN_LABELS,
-  WEATHERS,
+  getBuildCostForLevel,
   getDemolishRefund,
   getLevelOutputMult,
   getLevelUpkeep,
   getRepairCost,
-  getUpgradeCost,
+  getResearchedBuildingLevel,
+  getSubstationBonusForLevel,
 } from '../data/buildings';
-import { getConditionEfficiency, getSolarCurve, getWindGustFactor } from '../engine/simulation';
+import {
+  getBlendedWeather,
+  getConditionEfficiency,
+  getSolarCurve,
+  getWindGustFactor,
+} from '../engine/simulation';
 import { getTileSynergies } from '../engine/synergies';
 import { useGameStore } from '../store/useGameStore';
 import { BuildingIcon } from './Icons';
@@ -20,7 +26,8 @@ export const TileInspector: React.FC = () => {
   const selectedTile = useGameStore((s) => s.selectedTile);
   const activeDrawer = useGameStore((s) => s.activeDrawer);
   const selectTile = useGameStore((s) => s.selectTile);
-  const upgradeTile = useGameStore((s) => s.upgradeTile);
+  const selectTool = useGameStore((s) => s.selectTool);
+  const buildOnTile = useGameStore((s) => s.buildOnTile);
   const repairTile = useGameStore((s) => s.repairTile);
   const demolishTile = useGameStore((s) => s.demolishTile);
 
@@ -37,21 +44,20 @@ export const TileInspector: React.FC = () => {
 
   const cond = b ? Math.round(b.condition ?? 100) : 100;
   const condEff = getConditionEfficiency(cond);
-  const repairDiscount = game.unlockedTechIds.includes('cyber_firewall') ? 0.65 : 1;
-  const repairCost =
-    b && cond < 99
-      ? Math.max(15, Math.round(getRepairCost(b.type, b.level, cond) * repairDiscount))
-      : 0;
-
-  const nextLevel = b && b.level < 3 ? ((b.level + 1) as 2 | 3) : null;
-  const upgradeCost = b && nextLevel ? getUpgradeCost(b.type, nextLevel) : 0;
+  const repairCost = b && cond < 99 ? getRepairCost(b.type, b.level, cond) : 0;
   const refund = b ? getDemolishRefund(b.type, b.level) : 0;
+
+  // Check if player has researched a higher blueprint level for this building type!
+  const researchedLvl = b ? getResearchedBuildingLevel(b.type, game.unlockedTechIds) : 1;
+  const canReplaceWithHigher = Boolean(b && researchedLvl > b.level);
+  const replaceNetCost =
+    b && canReplaceWithHigher ? getBuildCostForLevel(b.type, researchedLvl) - refund : 0;
 
   let liveMetricLabel = '';
   let liveMetricValue = '';
   if (b && def && syn) {
     const levelMult = getLevelOutputMult(b.level);
-    const weatherMeta = WEATHERS[game.weather];
+    const blendedW = getBlendedWeather(game);
     if (b.type === 'solar') {
       liveMetricLabel = 'Salida actual';
       liveMetricValue = `${(
@@ -60,7 +66,7 @@ export const TileInspector: React.FC = () => {
         syn.totalMultiplier *
         condEff *
         getSolarCurve(game.hourOfDay) *
-        weatherMeta.solarMult
+        blendedW.solarMult
       ).toFixed(1)} MW`;
     } else if (b.type === 'wind') {
       liveMetricLabel = 'Salida actual';
@@ -70,7 +76,7 @@ export const TileInspector: React.FC = () => {
         syn.totalMultiplier *
         condEff *
         getWindGustFactor(game.totalHours) *
-        weatherMeta.windMult
+        blendedW.windMult
       ).toFixed(1)} MW`;
     } else if (def.baseOutputMW > 0) {
       liveMetricLabel = 'Salida actual';
@@ -83,7 +89,7 @@ export const TileInspector: React.FC = () => {
       liveMetricValue = `${(def.baseRPPerHour * levelMult * syn.totalMultiplier * condEff).toFixed(1)} I+D/h`;
     } else {
       liveMetricLabel = 'Efecto de red';
-      liveMetricValue = '+20% vecinos';
+      liveMetricValue = `+${Math.round(getSubstationBonusForLevel(b.level) * 100)}% vecinos`;
     }
   }
 
@@ -110,7 +116,11 @@ export const TileInspector: React.FC = () => {
               </div>
               <div className="text-[11px] text-slate-400">
                 {TERRAIN_LABELS[tile.terrain]} · ({tile.x}, {tile.y})
-                {b && <span className="ml-1.5 font-semibold text-emerald-400">Nv. {b.level}</span>}
+                {b && (
+                  <span className="ml-1.5 font-semibold text-emerald-400">
+                    Construido Nv. {b.level}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -200,7 +210,27 @@ export const TileInspector: React.FC = () => {
               </div>
             )}
 
-            <div className="mt-4 flex flex-col gap-2">
+            <div className="mt-3 rounded-lg bg-slate-900/50 px-2.5 py-1.5 text-[10px] text-slate-400">
+              Las plantas conservan el nivel con el que se construyeron. Puedes construir otra planta encima para reemplazarla.
+            </div>
+
+            <div className="mt-3 flex flex-col gap-2">
+              {canReplaceWithHigher && (
+                <button
+                  type="button"
+                  disabled={game.cash < replaceNetCost}
+                  onClick={() => {
+                    selectTool(b.type);
+                    buildOnTile(tile.x, tile.y);
+                    selectTool(null);
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-3 py-2 text-xs font-bold text-slate-950 shadow-lg shadow-cyan-500/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Reemplazar por Nv. {researchedLvl} (-${replaceNetCost} neto)
+                </button>
+              )}
+
               {cond < 99 && (
                 <button
                   type="button"
@@ -211,22 +241,6 @@ export const TileInspector: React.FC = () => {
                   <Wrench className="h-3.5 w-3.5" />
                   Reparar al 100% (${repairCost})
                 </button>
-              )}
-
-              {nextLevel ? (
-                <button
-                  type="button"
-                  onClick={() => upgradeTile(tile.x, tile.y)}
-                  disabled={game.cash < upgradeCost}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-3 py-2 text-xs font-bold text-slate-950 shadow-lg shadow-cyan-500/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <ArrowUpCircle className="h-4 w-4" />
-                  Mejorar a Nv. {nextLevel} (${upgradeCost})
-                </button>
-              ) : (
-                <div className="rounded-xl bg-amber-500/10 py-1.5 text-center text-[11px] font-bold text-amber-300 ring-1 ring-amber-400/30">
-                  Nivel Máximo Alcanzado
-                </div>
               )}
 
               <button
